@@ -1,0 +1,23 @@
+import { mkdir } from 'node:fs/promises'
+import { devices, expect, test } from '@playwright/test'
+import { FIXTURES } from './helpers'
+
+// Phone-width screenshots of the main states into tmp/shots/. Opt-in via `SHOTS=1`.
+test.skip(!process.env.SHOTS, 'set SHOTS=1 to run')
+
+const { viewport, deviceScaleFactor, isMobile, hasTouch, userAgent } = devices['Pixel 7']
+test.use({ viewport, deviceScaleFactor, isMobile, hasTouch, userAgent })
+
+test('phone layout', async ({ page }) => {
+  await mkdir('tmp/shots', { recursive: true })
+  await page.goto('/')
+  await page.screenshot({ path: 'tmp/shots/phone-empty.png' })
+  await page.locator('input[type=file]').setInputFiles(`${FIXTURES}/h264-landscape.mp4`)
+  await expect(page.getByRole('button', { name: 'Make GIF' })).toBeVisible()
+  await page.waitForTimeout(1000)
+  await page.screenshot({ path: 'tmp/shots/phone-loaded.png', fullPage: true })
+  await page.getByRole('button', { name: 'Make GIF' }).click()
+  await expect(page.getByRole('link', { name: 'Download' })).toBeVisible()
+  await page.waitForTimeout(500)
+  await page.screenshot({ path: 'tmp/shots/phone-result.png', fullPage: true })
+})

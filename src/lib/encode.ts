@@ -1,0 +1,87 @@
+import type { Dither } from './dither'
+import type { Crop } from './geometry'
+import type { Direction } from './timing'
+
+export type EncodeOptions = {
+  /** Trim range, in seconds from the start of the video. */
+  start: number
+  end: number
+  crop: Crop
+  /** Max output long side in px; 0 = original. */
+  size: number
+  fps: number
+  speed: number
+  colors: number
+  dither: Dither
+  /** Temporal tolerance (0–255, ≈ per-channel RMS): still pixels within it keep their previous color. 0 = exact. */
+  lossy: number
+  loop: boolean
+  direction: Direction
+}
+
+export type EncodeRequest = { file: File, opts: EncodeOptions }
+
+export type Phase = 'decode' | 'encode'
+
+export type EncodeResult = {
+  blob: Blob
+  width: number
+  height: number
+  frames: number
+  /** Total playback duration of one loop, in ms. */
+  duration: number
+  /** Wall-clock encode time, in ms. */
+  elapsed: number
+}
+
+export type WorkerMsg =
+  | { type: 'progress', phase: Phase, done: number, total: number }
+  | { type: 'done', bytes: ArrayBuffer, width: number, height: number, frames: number, duration: number }
+  | { type: 'error', message: string }
+
+export type EncodeJob = {
+  result: Promise<EncodeResult>
+  cancel: () => void
+}
+
+export function encodeGif(
+  file: File,
+  opts: EncodeOptions,
+  onProgress: (phase: Phase, done: number, total: number) => void,
+): EncodeJob {
+  const worker = new Worker(new URL('./encode.worker.ts', import.meta.url), { type: 'module' })
+  const t0 = performance.now()
+  let reject: (e: Error) => void = () => {}
+  const result = new Promise<EncodeResult>((res, rej) => {
+    reject = rej
+    worker.onmessage = ({ data }: MessageEvent<WorkerMsg>) => {
+      switch (data.type) {
+        case 'progress':
+          onProgress(data.phase, data.done, data.total)
+          break
+        case 'done': {
+          const { bytes, width, height, frames, duration } = data
+          worker.terminate()
+          res({ blob: new Blob([bytes], { type: 'image/gif' }), width, height, frames, duration, elapsed: performance.now() - t0 })
+          break
+        }
+        case 'error':
+          worker.terminate()
+          rej(new Error(data.message))
+          break
+      }
+    }
+    worker.onerror = e => {
+      worker.terminate()
+      rej(new Error(e.message || 'Encoder worker failed'))
+    }
+  })
+  worker.postMessage({ file, opts } satisfies EncodeRequest)
+  return {
+    result,
+    cancel: () => {
+      worker.terminate()
+      reject(new DOMException('Cancelled', 'AbortError'))
+    },
+  }
+}
