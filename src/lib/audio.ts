@@ -46,7 +46,10 @@ export const copies = (format: AudioFormat, codec: AudioCodec | null, speed: num
 export const encodeBitrate = ({ bitrate }: AudioInfo) =>
   bitrate ? Math.min(320_000, Math.max(96_000, Math.round(bitrate / 16_000) * 16_000)) : 160_000
 
-/** Approximate output size in bytes (media data; containers add ~1%), or null if unknown. */
+/**
+ * Approximate output size in bytes (media data; containers add ~1%), or null if unknown. Re-encodes assume the
+ * encoder hits its target bitrate, as it does for dense audio (speech, music, noise); pure tones come out smaller.
+ */
 export function estimateSize(info: AudioInfo, { start, end, format, speed }: AudioOptions): number | null {
   const duration = (end - start) / speed
   if (format === 'wav') return 44 + info.channels * info.sampleRate * 2 * duration

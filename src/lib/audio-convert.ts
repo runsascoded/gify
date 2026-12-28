@@ -40,7 +40,7 @@ export async function convert(
     const target = new BufferTarget()
     const output = new Output({ format: format === 'm4a' ? new Mp4OutputFormat() : new WavOutputFormat(), target })
     const copied = copies(format, track.codec, speed)
-    if (speed === 1) await convertAt1x(input, output, opts, copied ? undefined : new Quality(bitrate), onProgress, ctl)
+    if (speed === 1) await convertAt1x(input, output, opts, copied ? undefined : new Quality({ bitrate }), onProgress, ctl)
     else await stretch(track, output, opts, bitrate, onProgress, ctl)
     if (!target.buffer) throw new Error('Audio extraction produced no output')
     return { blob: new Blob([target.buffer], { type: MIME[format] }), copied }
@@ -93,7 +93,7 @@ async function stretch(
   const rate = track.sampleRate
   if (!await track.canDecode()) throw new Error(REASONS.undecodable_source_codec)
   const codec = format === 'm4a' ? 'aac' : 'pcm-s16'
-  const quality = new Quality(bitrate)
+  const quality = new Quality({ bitrate })
   if (codec === 'aac' && !await canEncodeAudio('aac', { numberOfChannels: channels, sampleRate: rate, quality })) {
     throw new Error(REASONS.no_encodable_target_codec)
   }
