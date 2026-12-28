@@ -293,8 +293,11 @@
     background: var(--accent)
     border-color: var(--accent)
     color: #fff
-    &:hover
+    &:hover:not(:disabled)
       filter: brightness(1.1)
+    &:disabled
+      opacity: 0.45
+      cursor: not-allowed
 
   .progress
     display: flex
@@ -332,6 +335,9 @@
       border-radius: 4px
       // Checkerboard, in case of transparency.
       background: repeating-conic-gradient(#ccc 0 25%, #fff 0 50%) 0 0 / 16px 16px
+    audio
+      display: block
+      width: 100%
     .result-meta
       font-size: 0.85rem
       text-align: center

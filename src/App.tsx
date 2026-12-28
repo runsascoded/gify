@@ -3,8 +3,9 @@ import CropBox from './components/CropBox'
 import Segmented, { type Option } from './components/Segmented'
 import Tooltip from './components/Tooltip'
 import TrimBar from './components/TrimBar'
+import { copies, extractAudio, probeAudio, type AudioFormat, type AudioInfo, type AudioResult } from './lib/audio'
 import type { Dither } from './lib/dither'
-import { encodeGif, type EncodeJob, type EncodeResult, type Phase } from './lib/encode'
+import { encodeGif, type EncodeResult } from './lib/encode'
 import { fmtBytes, fmtTime } from './lib/format'
 import { centeredCrop, cropPx, FULL, outputSize, type Crop } from './lib/geometry'
 import { useSettings } from './lib/settings'
@@ -14,7 +15,7 @@ import { useFilmstrip } from './lib/useFilmstrip'
 import './App.sass'
 
 const REPO = 'https://github.com/runsascoded/gify'
-const TAGLINE = 'Static, browser-only video → GIF converter. Your video never leaves your device.'
+const TAGLINE = 'Static, browser-only video → GIF converter (and audio extractor). Your video never leaves your device.'
 
 const SIZES: Option<number>[] = [
   ...[240, 320, 480, 640, 800].map(v => ({ value: v, label: v })),
@@ -41,6 +42,20 @@ const DIRECTIONS: Option<Direction>[] = [
   { value: 'bounce', label: '↔', tip: 'Bounce: forward, then backward' },
 ]
 
+type Mode = 'gif' | 'audio'
+const MODES: Option<Mode>[] = [
+  { value: 'gif', label: 'GIF' },
+  { value: 'audio', label: 'Audio', tip: "Extract the trimmed range's audio track" },
+]
+const AUDIO_FORMATS: Option<AudioFormat>[] = [
+  { value: 'm4a', label: 'M4A', tip: 'AAC audio in an MP4 container. Phone videos are already AAC, so their audio is copied as-is: no quality loss, small, and plays everywhere.' },
+  { value: 'wav', label: 'WAV', tip: 'Uncompressed 16-bit PCM: about 10× larger, but every editor and player takes it.' },
+]
+
+const CODECS: Partial<Record<string, string>> = { aac: 'AAC', opus: 'Opus', mp3: 'MP3', vorbis: 'Vorbis', flac: 'FLAC', ac3: 'AC-3', eac3: 'E-AC-3' }
+const codecName = (c: string | null) => !c ? 'Unknown codec' : c.startsWith('pcm') ? 'PCM' : CODECS[c] ?? c.toUpperCase()
+const channelsName = (n: number) => n === 1 ? 'mono' : n === 2 ? 'stereo' : `${n}ch`
+
 type Aspect = 'free' | '1:1' | '4:3' | '3:4' | '16:9' | '9:16'
 const ASPECTS: Option<Aspect>[] = (['free', '1:1', '4:3', '3:4', '16:9', '9:16'] as Aspect[])
   .map(a => ({ value: a, label: a === 'free' ? 'Free' : a }))
@@ -52,6 +67,9 @@ const aspectRatio = (a: Aspect): number | null => {
 
 type Meta = { duration: number, width: number, height: number }
 type Result = EncodeResult & { url: string, name: string }
+type AudioOut = AudioResult & { url: string, name: string, duration: number }
+type Job = { cancel: () => void }
+type Progress = { label: string, frac: number }
 
 const isVideo = (f: File) => f.type.startsWith('video/') || /\.(mov|mp4|m4v|webm|mkv)$/i.test(f.name)
 
@@ -74,11 +92,14 @@ export default function App() {
   // The <video> exists whenever `meta` is set; effects key off `meta`, handlers read the ref.
   const videoRef = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
-  const [progress, setProgress] = useState<{ phase: Phase, done: number, total: number } | null>(null)
+  const [mode, setMode] = useState<Mode>('gif')
+  const [progress, setProgress] = useState<Progress | null>(null)
   const [result, setResult] = useState<Result | null>(null)
+  const [audio, setAudio] = useState<AudioOut | null>(null)
+  const [probe, setProbe] = useState<{ file: File, info: AudioInfo | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
-  const job = useRef<EncodeJob | null>(null)
+  const job = useRef<Job | null>(null)
   const picker = useRef<HTMLInputElement>(null)
   const resultRef = useRef<HTMLElement>(null)
 
@@ -92,6 +113,7 @@ export default function App() {
     setCrop(FULL)
     setAspect('free')
     setResult(null)
+    setAudio(null)
     setError(null)
   }, [])
 
@@ -106,6 +128,19 @@ export default function App() {
   // Revoke object URLs once they're replaced.
   useEffect(() => () => { if (src) URL.revokeObjectURL(src) }, [src])
   useEffect(() => () => { if (result) URL.revokeObjectURL(result.url) }, [result])
+  useEffect(() => () => { if (audio) URL.revokeObjectURL(audio.url) }, [audio])
+
+  // Probe the audio track up front, so Audio mode can say what it'll do (or that there's nothing to extract).
+  useEffect(() => {
+    if (!file) return
+    let live = true
+    probeAudio(file)
+      .then(info => { if (live) setProbe({ file, info }) })
+      .catch(() => { if (live) setProbe({ file, info: null }) })
+    return () => { live = false }
+  }, [file])
+  // `undefined` while probing.
+  const audioInfo = probe?.file === file ? probe.info : undefined
 
   // Drop or paste a video anywhere on the page.
   useEffect(() => {
@@ -141,11 +176,12 @@ export default function App() {
     }
   }, [load])
 
-  // Preview playback: loop within the trim range, at the output speed.
+  // Preview playback: loop within the trim range, at the output speed (GIF) or with sound at 1× (audio).
   useEffect(() => {
     const video = videoRef.current
     if (!video || !meta) return
-    video.playbackRate = settings.speed
+    video.playbackRate = mode === 'audio' ? 1 : settings.speed
+    video.muted = mode !== 'audio'
     let raf = 0
     const tick = () => {
       if (!video.paused && (video.currentTime >= end || video.currentTime < start - 0.05)) video.currentTime = start
@@ -161,7 +197,7 @@ export default function App() {
       cancelAnimationFrame(raf)
       video.removeEventListener('ended', onEnded)
     }
-  }, [meta, start, end, settings.speed])
+  }, [meta, start, end, settings.speed, mode])
 
   const onLoadedMetadata = () => {
     const video = videoRef.current
@@ -199,9 +235,12 @@ export default function App() {
   const make = useCallback(() => {
     if (!file || !meta || job.current) return
     setError(null)
-    const j = encodeGif(file, { start, end, crop, ...settings }, (phase, done, total) => setProgress({ phase, done, total }))
+    const j = encodeGif(file, { start, end, crop, ...settings }, (phase, done, total) => setProgress({
+      label: `${phase === 'decode' ? 'Decoding' : 'Encoding'} ${done}/${total}`,
+      frac: total ? done / total : 0,
+    }))
     job.current = j
-    setProgress({ phase: 'decode', done: 0, total: 0 })
+    setProgress({ label: 'Decoding', frac: 0 })
     const name = `${file.name.replace(/\.[^.]+$/, '') || 'video'}.gif`
     j.result
       .then(r => {
@@ -214,6 +253,28 @@ export default function App() {
         setProgress(null)
       })
   }, [file, meta, start, end, crop, settings])
+
+  const extract = useCallback(() => {
+    if (!file || !meta || !audioInfo || job.current) return
+    setError(null)
+    const format = settings.audioFormat
+    const j = extractAudio(file, { start, end, format }, frac => setProgress({ label: `Extracting ${Math.round(frac * 100)}%`, frac }))
+    job.current = j
+    setProgress({ label: 'Extracting', frac: 0 })
+    const name = `${file.name.replace(/\.[^.]+$/, '') || 'video'}.${format}`
+    j.result
+      .then(r => {
+        setAudio({ ...r, url: URL.createObjectURL(r.blob), name, duration: end - start })
+        requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+      })
+      .catch((e: Error) => { if (e.name !== 'AbortError') setError(e.message) })
+      .finally(() => {
+        if (job.current === j) job.current = null
+        setProgress(null)
+      })
+  }, [file, meta, audioInfo, start, end, settings.audioFormat])
+
+  const go = mode === 'gif' ? make : extract
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current
@@ -238,14 +299,14 @@ export default function App() {
     if (t !== undefined) setTrimState(([s]) => [s, Math.max(t, s + 0.1)])
   }, [])
 
-  // Keyboard: space play/pause, [ ] set in/out at the playhead, , . step a frame, Enter make GIF.
+  // Keyboard: space play/pause, [ ] set in/out at the playhead, , . step a frame, Enter make GIF / extract audio.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const t = e.target as HTMLElement
       if (t.closest('input, textarea, select, [contenteditable]')) return
       const actions: Record<string, () => void> = {
-        ' ': togglePlay, '[': setIn, ']': setOut, ',': () => step(-1), '.': () => step(1), Enter: make,
+        ' ': togglePlay, '[': setIn, ']': setOut, ',': () => step(-1), '.': () => step(1), Enter: go,
       }
       const a = actions[e.key]
       if (a && meta) {
@@ -255,23 +316,37 @@ export default function App() {
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [togglePlay, setIn, setOut, step, make, meta])
+  }, [togglePlay, setIn, setOut, step, go, meta])
 
+  // The result for the current mode, as a shareable file.
+  const out = mode === 'gif' ? result : audio
+  const outFile = useMemo(() => out && new File([out.blob], out.name, { type: out.blob.type }), [out])
+  const canShare = useMemo(() => !!outFile && !!navigator.canShare?.({ files: [outFile] }), [outFile])
   const share = async () => {
-    if (!result) return
-    const f = new File([result.blob], result.name, { type: 'image/gif' })
+    if (!outFile) return
     try {
-      await navigator.share({ files: [f] })
+      await navigator.share({ files: [outFile] })
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message)
     }
   }
-  const canShare = useMemo(() => {
-    if (!result || !navigator.canShare) return false
-    return navigator.canShare({ files: [new File([result.blob], result.name, { type: 'image/gif' })] })
-  }, [result])
+  const actions = out && (
+    <div className="result-actions">
+      {canShare && <button type="button" className="primary" onClick={share}>Share</button>}
+      <a className="button" href={out.url} download={out.name}>Download</a>
+    </div>
+  )
 
-  const pct = progress && progress.total ? Math.round((progress.done / progress.total) * 100) : 0
+  const audioPlan = useMemo(() => {
+    if (audioInfo === undefined) return 'Checking audio…'
+    if (audioInfo === null) return 'This video has no audio track'
+    const { codec, channels, sampleRate } = audioInfo
+    const dur = end - start
+    const how = settings.audioFormat === 'wav'
+      ? `16-bit PCM, ~${fmtBytes(channels * sampleRate * 2 * dur)}`
+      : copies('m4a', codec) ? 'copied as-is' : 're-encoded to AAC'
+    return `${codecName(codec)} · ${channelsName(channels)} · ${sampleRate / 1000} kHz · ${fmtTime(dur)} → ${how}`
+  }, [audioInfo, start, end, settings.audioFormat])
 
   return (
     <div className={`app${dragging ? ' dragging' : ''}`}>
@@ -325,7 +400,7 @@ export default function App() {
                 onPause={() => setPlaying(false)}
                 onError={() => setError("This browser can't play this video")}
               />
-              {meta && <CropBox crop={crop} setCrop={setCrop} ratio={ratio} />}
+              {meta && mode === 'gif' && <CropBox crop={crop} setCrop={setCrop} ratio={ratio} />}
             </div>
             {meta && (
               <>
@@ -345,45 +420,57 @@ export default function App() {
 
           {meta && (
             <section className="controls">
-              <div className="field">
-                <span className="field-label">Crop</span>
-                <div className="crop-row">
-                  <Segmented value={aspect} options={ASPECTS} onChange={pickAspect} />
-                  <Tooltip label="Reset crop to the full frame">
-                    <button type="button" className="reset" onClick={() => { setAspect('free'); setCrop(FULL) }}>↺</button>
-                  </Tooltip>
-                </div>
-              </div>
-              <Segmented label="Size" value={settings.size} options={SIZES} onChange={size => update({ size })} />
-              <Segmented label="FPS" value={settings.fps} options={FPS} onChange={fps => update({ fps })} />
-              <Segmented label="Speed" value={settings.speed} options={SPEEDS} onChange={speed => update({ speed })} />
-              <Segmented label="Colors" value={settings.colors} options={COLORS} onChange={colors => update({ colors })} />
-              <Segmented label="Dither" value={settings.dither} options={DITHERS} onChange={dither => update({ dither })} />
-              <Segmented label="Lossy" value={settings.lossy} options={LOSSY} onChange={lossy => update({ lossy })} />
-              <div className="field-pair">
-                <Segmented label="Loop" value={settings.loop} options={LOOPS} onChange={loop => update({ loop })} />
-                <Segmented label="Play" value={settings.direction} options={DIRECTIONS} onChange={direction => update({ direction })} />
-              </div>
+              <Segmented label="Make" value={mode} options={MODES} onChange={setMode} />
+              {mode === 'gif' ? (
+                <>
+                  <div className="field">
+                    <span className="field-label">Crop</span>
+                    <div className="crop-row">
+                      <Segmented value={aspect} options={ASPECTS} onChange={pickAspect} />
+                      <Tooltip label="Reset crop to the full frame">
+                        <button type="button" className="reset" onClick={() => { setAspect('free'); setCrop(FULL) }}>↺</button>
+                      </Tooltip>
+                    </div>
+                  </div>
+                  <Segmented label="Size" value={settings.size} options={SIZES} onChange={size => update({ size })} />
+                  <Segmented label="FPS" value={settings.fps} options={FPS} onChange={fps => update({ fps })} />
+                  <Segmented label="Speed" value={settings.speed} options={SPEEDS} onChange={speed => update({ speed })} />
+                  <Segmented label="Colors" value={settings.colors} options={COLORS} onChange={colors => update({ colors })} />
+                  <Segmented label="Dither" value={settings.dither} options={DITHERS} onChange={dither => update({ dither })} />
+                  <Segmented label="Lossy" value={settings.lossy} options={LOSSY} onChange={lossy => update({ lossy })} />
+                  <div className="field-pair">
+                    <Segmented label="Loop" value={settings.loop} options={LOOPS} onChange={loop => update({ loop })} />
+                    <Segmented label="Play" value={settings.direction} options={DIRECTIONS} onChange={direction => update({ direction })} />
+                  </div>
 
-              {plan && (
-                <div className="plan">
-                  {plan.width}×{plan.height} · {plan.frames} frames · {plan.duration.toFixed(2)}s
-                </div>
+                  {plan && (
+                    <div className="plan">
+                      {plan.width}×{plan.height} · {plan.frames} frames · {plan.duration.toFixed(2)}s
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Segmented label="Format" value={settings.audioFormat} options={AUDIO_FORMATS} onChange={audioFormat => update({ audioFormat })} />
+                  <div className="plan">{audioPlan}</div>
+                </>
               )}
 
               {progress ? (
                 <div className="progress">
-                  <div className="bar"><div style={{ width: `${pct}%` }} /></div>
-                  <span>{progress.phase === 'decode' ? 'Decoding' : 'Encoding'} {progress.done}/{progress.total}</span>
+                  <div className="bar"><div style={{ width: `${Math.round(progress.frac * 100)}%` }} /></div>
+                  <span>{progress.label}</span>
                   <button type="button" onClick={() => job.current?.cancel()}>Cancel</button>
                 </div>
-              ) : (
+              ) : mode === 'gif' ? (
                 <button type="button" className="make" onClick={make}>Make GIF</button>
+              ) : (
+                <button type="button" className="make" onClick={extract} disabled={!audioInfo}>Extract audio</button>
               )}
 
               {error && <div className="error">{error}</div>}
 
-              {result && (
+              {mode === 'gif' && result && (
                 <section className="result" ref={resultRef}>
                   <img src={result.url} alt="Generated GIF" />
                   <div className="result-meta">
@@ -391,10 +478,18 @@ export default function App() {
                     {' · '}{result.width}×{result.height} · {result.frames} frames · {fmtTime(result.duration / 1000)}
                     <span className="elapsed"> · made in {(result.elapsed / 1000).toFixed(1)}s</span>
                   </div>
-                  <div className="result-actions">
-                    {canShare && <button type="button" className="primary" onClick={share}>Share</button>}
-                    <a className="button" href={result.url} download={result.name}>Download</a>
+                  {actions}
+                </section>
+              )}
+              {mode === 'audio' && audio && (
+                <section className="result" ref={resultRef}>
+                  <audio controls src={audio.url} />
+                  <div className="result-meta">
+                    <strong>{fmtBytes(audio.blob.size)}</strong>
+                    {' · '}{audio.format.toUpperCase()} · {fmtTime(audio.duration)} · {audio.copied ? 'copied as-is' : 're-encoded'}
+                    <span className="elapsed"> · in {(audio.elapsed / 1000).toFixed(1)}s</span>
                   </div>
+                  {actions}
                 </section>
               )}
             </section>

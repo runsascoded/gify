@@ -20,3 +20,7 @@ fi
 # not motion, dominates GIF size (every pixel changes every frame unless still pixels are held).
 [ -f "$out/noisy-static.mp4" ] || ff -f lavfi -i "gradients=s=640x360:r=30:d=4:speed=0.00001:seed=1" -f lavfi -i "color=c=0xd03030:s=60x60:r=30:d=4" \
   -filter_complex "[0][1]overlay=x='40+t*120':y=150,noise=alls=5:allf=t" -c:v libx264 -crf 12 -pix_fmt yuv420p "$out/noisy-static.mp4"
+
+# 4s H.264 + stereo AAC (48kHz; 440Hz left, 660Hz right), like a phone video: for audio extraction.
+[ -f "$out/h264-aac.mp4" ] || ff -f lavfi -i "testsrc2=s=640x360:r=30:d=4" -f lavfi -i "sine=f=440:r=48000:d=4" -f lavfi -i "sine=f=660:r=48000:d=4" \
+  -filter_complex "[1][2]amerge=inputs=2[a]" -map 0:v -map "[a]" -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 128k "$out/h264-aac.mp4"

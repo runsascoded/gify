@@ -21,3 +21,14 @@ test('phone layout', async ({ page }) => {
   await page.waitForTimeout(500)
   await page.screenshot({ path: 'tmp/shots/phone-result.png', fullPage: true })
 })
+
+test('phone layout, audio', async ({ page }) => {
+  await mkdir('tmp/shots', { recursive: true })
+  await page.goto('/')
+  await page.locator('input[type=file]').setInputFiles(`${FIXTURES}/h264-aac.mp4`)
+  await page.getByRole('radio', { name: 'Audio', exact: true }).click()
+  await page.getByRole('button', { name: 'Extract audio' }).click()
+  await expect(page.getByRole('link', { name: 'Download' })).toBeVisible()
+  await page.evaluate(() => document.querySelector('video')!.pause())
+  await page.screenshot({ path: 'tmp/shots/phone-audio.png', fullPage: true })
+})

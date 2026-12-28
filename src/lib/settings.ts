@@ -1,8 +1,9 @@
 import { useCallback, useState } from 'react'
+import type { AudioFormat } from './audio'
 import type { Dither } from './dither'
 import type { Direction } from './timing'
 
-/** Output settings: they're about how you like your GIFs, not about one clip, so they persist across visits. */
+/** Output settings: they're about how you like your GIFs (and audio), not about one clip, so they persist across visits. */
 export type Settings = {
   /** Max long side in px; 0 = original. */
   size: number
@@ -13,6 +14,7 @@ export type Settings = {
   lossy: number
   loop: boolean
   direction: Direction
+  audioFormat: AudioFormat
 }
 
 export const DEFAULTS: Settings = {
@@ -24,6 +26,7 @@ export const DEFAULTS: Settings = {
   lossy: 8,
   loop: true,
   direction: 'forward',
+  audioFormat: 'm4a',
 }
 
 const KEY = 'gify:settings'
