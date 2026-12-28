@@ -240,6 +240,27 @@
         width: 10px
         background: var(--accent)
         border-radius: 3px
+    // Keyframes: diamonds on the bottom edge (a large touch target around a small mark).
+    .key-mark
+      position: absolute
+      bottom: -11px
+      width: 24px
+      height: 24px
+      margin-left: -12px
+      padding: 0
+      border: none
+      background: none
+      cursor: pointer
+      &::after
+        content: ''
+        position: absolute
+        left: 7px
+        top: 7px
+        width: 10px
+        height: 10px
+        background: #f5c400
+        border: 1px solid rgba(0, 0, 0, 0.8)
+        transform: rotate(45deg)
     .trim-times
       display: flex
       justify-content: space-between
@@ -286,6 +307,18 @@
     min-width: 0
     .reset
       padding: 0.25rem 0.55rem
+
+  .motion-row
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: 0.4rem
+    min-width: 0
+    .key
+      padding: 0.25rem 0.6rem
+      white-space: nowrap
+      &.on
+        border-color: #f5c400
 
   .segmented
     display: inline-flex

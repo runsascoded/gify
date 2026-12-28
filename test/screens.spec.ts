@@ -45,3 +45,27 @@ test('phone layout, batch', async ({ page }) => {
   await page.evaluate(() => document.querySelector('video')!.pause())
   await page.screenshot({ path: 'tmp/shots/phone-batch.png', fullPage: true })
 })
+
+test('phone layout, keyframes', async ({ page }) => {
+  await mkdir('tmp/shots', { recursive: true })
+  await page.goto('/')
+  // `GIF_CLIP=…` for real footage.
+  await page.locator('input[type=file]').setInputFiles(process.env.GIF_CLIP ?? `${FIXTURES}/h264-landscape.mp4`)
+  await expect(page.getByRole('button', { name: 'Make GIF' })).toBeVisible()
+  const seek = (t: number) => page.evaluate(async t => {
+    const v = document.querySelector('video')!
+    v.pause()
+    v.currentTime = t
+    await new Promise(r => v.addEventListener('seeked', r, { once: true }))
+  }, t)
+  await seek(0.5)
+  await page.getByRole('button', { name: '◇ Add keyframe' }).click()
+  await seek(4)
+  const stage = (await page.locator('.stage').boundingBox())!
+  await page.mouse.move(stage.x + 4, stage.y + 4)
+  await page.mouse.down()
+  await page.mouse.move(stage.x + stage.width * 0.4, stage.y + stage.height * 0.3, { steps: 8 })
+  await page.mouse.up()
+  await expect(page.locator('.plan .size')).not.toHaveClass(/pending/, { timeout: 30_000 })
+  await page.screenshot({ path: 'tmp/shots/phone-keyframes.png', fullPage: true })
+})

@@ -31,3 +31,11 @@ fi
 
 # 3s MPEG-4 Part 2 (MP4): demuxes fine, but Chrome can neither play nor decode it.
 [ -f "$out/mpeg4.mp4" ] || ff -f lavfi -i "testsrc2=s=320x240:r=30:d=3" -c:v mpeg4 -q:v 5 "$out/mpeg4.mp4"
+
+# 2s of four solid quadrants (red, lime / blue, white), for checking crops pixel by pixel; and the same stored with a 90°
+# display rotation.
+if [ ! -f "$out/quads.mp4" ]; then
+  ff -f lavfi -i "color=red:s=640x360:r=30:d=2" -f lavfi -i "color=lime:s=640x360:r=30:d=2" -f lavfi -i "color=blue:s=640x360:r=30:d=2" -f lavfi -i "color=white:s=640x360:r=30:d=2" \
+    -filter_complex "[0][1]hstack[t];[2][3]hstack[b];[t][b]vstack" -c:v libx264 -crf 10 -pix_fmt yuv420p "$out/quads.mp4"
+fi
+[ -f "$out/quads-rotated.mov" ] || ff -display_rotation:v:0 90 -i "$out/quads.mp4" -c copy "$out/quads-rotated.mov"

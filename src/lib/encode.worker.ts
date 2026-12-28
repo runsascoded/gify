@@ -1,9 +1,10 @@
 /// <reference lib="webworker" />
-import { ALL_FORMATS, BlobSource, CanvasSink, Input, type InputVideoTrack } from 'mediabunny'
+import { ALL_FORMATS, BlobSource, Input, VideoSampleSink, type InputVideoTrack } from 'mediabunny'
 import { GIFEncoder, quantize } from 'gifenc'
 import { PaletteMapper } from './dither'
 import type { EncodeOptions, EncodeRequest, Phase, WorkerMsg } from './encode'
-import { cropPx, outputSize } from './geometry'
+import { cropPx, outputSize, type Crop, type Rect } from './geometry'
+import { cropAt, widest } from './keyframes'
 import { frameDelays, frameOrder, sampleTimes } from './timing'
 
 declare const self: DedicatedWorkerGlobalScope
@@ -28,7 +29,10 @@ self.onmessage = async ({ data }: MessageEvent<EncodeRequest>) => {
   }
 }
 
-/** The video track, the crop and output size, and the source timestamps of one forward pass. */
+/**
+ * The video track, output size, and one forward pass's frames: source timestamps, and the crop (display pixels) of
+ * each.
+ */
 async function open(file: File, opts: EncodeOptions) {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
   const track = await input.getPrimaryVideoTrack()
@@ -36,12 +40,21 @@ async function open(file: File, opts: EncodeOptions) {
   if (!await track.canDecode()) {
     throw new Error(`This browser can't decode this video's codec (${await track.getCodec() ?? 'unknown'})`)
   }
-  const crop = cropPx(opts.crop, await track.getDisplayWidth(), await track.getDisplayHeight())
-  const { width, height } = outputSize(crop.width, crop.height, opts.size)
+  const W = await track.getDisplayWidth()
+  const H = await track.getDisplayHeight()
+  const { keys, ease } = opts
+  // Keyframed crops move smoothly, so they stay fractional; a fixed crop snaps to whole pixels.
+  const rect = (c: Crop): Rect => keys.length ? { left: c.x * W, top: c.y * H, width: c.w * W, height: c.h * H } : cropPx(c, W, H)
+  // Sized for the widest view, which then isn't upscaled.
+  const px = cropPx(widest(keys, opts.crop), W, H)
+  const { width, height } = outputSize(px.width, px.height, opts.size)
   const t0 = await track.getFirstTimestamp()
-  const times = sampleTimes(opts.start, opts.end, opts.fps, opts.speed).map(t => t + t0)
-  return { track, crop, width, height, times }
+  const at = sampleTimes(opts.start, opts.end, opts.fps, opts.speed)
+  const frames = at.map(t => ({ time: t + t0, crop: rect(keys.length ? cropAt(keys, ease, t) : opts.crop) }))
+  return { track, width, height, frames }
 }
+
+type Frame = Awaited<ReturnType<typeof open>>['frames'][number]
 
 /** Collects `~PALETTE_SAMPLES` pixels, evenly across `n` frames of `px` pixels, for building the palette. */
 function paletteSampler(px: number, n: number) {
@@ -94,10 +107,10 @@ function gifWriter(width: number, height: number, palette: number[][], loop: boo
 }
 
 async function encode(file: File, opts: EncodeOptions) {
-  const { track, crop, width, height, times } = await open(file, opts)
-  const n = times.length
+  const { track, width, height, frames } = await open(file, opts)
+  const n = frames.length
   const px = width * height
-  const decode = (phase: Phase) => decodeFrames(track, times, { width, height, crop }, phase)
+  const decode = (phase: Phase) => decodeFrames(track, frames, width, height, phase)
 
   // Pass 1: decode, sample pixels for the palette, and cache frames if they fit.
   const sampler = paletteSampler(px, n)
@@ -141,31 +154,31 @@ async function encode(file: File, opts: EncodeOptions) {
  * only store what changed, so their size depends on motion, noise and Lossy, which the runs capture.
  */
 async function estimate(file: File, opts: EncodeOptions): Promise<number> {
-  const { track, crop, width, height, times } = await open(file, opts)
-  const n = times.length
+  const { track, width, height, frames } = await open(file, opts)
+  const n = frames.length
   const len = Math.min(RUN, n)
   const runs = Math.max(1, Math.min(RUNS, Math.floor(n / len)))
   const firsts = Array.from({ length: runs }, (_, k) => Math.round((n - len) * (k + 0.5) / runs))
-  const sample = firsts.flatMap(i => times.slice(i, i + len))
+  const sample = firsts.flatMap(i => frames.slice(i, i + len))
 
   const px = width * height
   const sampler = paletteSampler(px, sample.length)
-  const frames: Uint8ClampedArray[] = []
-  for await (const rgba of decodeFrames(track, sample, { width, height, crop }, null)) {
+  const decoded: Uint8ClampedArray[] = []
+  for await (const rgba of decodeFrames(track, sample, width, height, null)) {
     sampler.add(rgba)
-    frames.push(rgba)
+    decoded.push(rgba)
   }
-  if (!frames.length) throw new Error('No frames decoded in the selected range')
+  if (!decoded.length) throw new Error('No frames decoded in the selected range')
   const palette = sampler.palette(opts.colors)
 
   let first = 0
   let later = 0
   let laters = 0
-  for (let r = 0; r * len < frames.length; r++) {
+  for (let r = 0; r * len < decoded.length; r++) {
     const mapper = new PaletteMapper(palette, width)
     const { write } = gifWriter(width, height, palette, opts.loop)
     let size = 0
-    frames.slice(r * len, (r + 1) * len).forEach((rgba, i) => {
+    decoded.slice(r * len, (r + 1) * len).forEach((rgba, i) => {
       const next = write(mapper.map(rgba, opts.dither, opts.lossy, new Uint8Array(px)), 0)
       if (i === 0) first += next
       else {
@@ -175,29 +188,37 @@ async function estimate(file: File, opts: EncodeOptions): Promise<number> {
       size = next
     })
   }
-  first /= Math.ceil(frames.length / len)
+  first /= Math.ceil(decoded.length / len)
   const total = frameOrder(n, opts.direction).length
   // Plus the trailer byte.
   return Math.round(first + (total - 1) * (laters ? later / laters : first) + 1)
 }
 
+/** Each frame's crop of the source, scaled to `width`×`height`, as RGBA. */
 async function* decodeFrames(
   track: InputVideoTrack,
-  times: number[],
-  { width, height, crop }: { width: number, height: number, crop: ReturnType<typeof cropPx> },
+  frames: Frame[],
+  width: number,
+  height: number,
   /** Report decode progress as this phase, or not at all. */
   phase: Phase | null,
 ): AsyncGenerator<Uint8ClampedArray> {
-  const sink = new CanvasSink(track, { width, height, fit: 'fill', crop, poolSize: 2 })
+  const sink = new VideoSampleSink(track)
+  const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })!
+  // Phone video is often 4K: downscaling 8× wants better than bilinear.
+  ctx.imageSmoothingQuality = 'high'
   let last: Uint8ClampedArray | null = null
   let done = 0
-  for await (const wrapped of sink.canvasesAtTimestamps(times)) {
-    done++
-    if (wrapped) {
-      const ctx = wrapped.canvas.getContext('2d', { willReadFrequently: true }) as OffscreenCanvasRenderingContext2D
+  for await (const sample of sink.samplesAtTimestamps(frames.map(f => f.time))) {
+    if (sample) {
+      // In display coordinates: `draw` applies the rotation metadata.
+      const { left, top, width: w, height: h } = frames[done].crop
+      sample.draw(ctx, left, top, w, h, 0, 0, width, height)
+      sample.close()
       last = ctx.getImageData(0, 0, width, height).data
     }
-    if (phase === 'decode') post({ type: 'progress', phase, done, total: times.length })
+    done++
+    if (phase === 'decode') post({ type: 'progress', phase, done, total: frames.length })
     // A timestamp before the first frame yields null; repeat the previous frame (if any) to keep timing.
     if (last) yield last
   }

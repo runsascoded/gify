@@ -9,7 +9,7 @@ const MIN_LEN = 0.1
 type Drag = 'start' | 'end' | 'scrub'
 
 /** A strip (filmstrip, spectrogram) with draggable in/out handles and a playhead; tapping or dragging it scrubs. */
-export default function TrimBar({ videoRef, duration, start, end, setTrim, strip, tall }: {
+export default function TrimBar({ videoRef, duration, start, end, setTrim, strip, tall, marks = [] }: {
   videoRef: RefObject<HTMLVideoElement | null>
   duration: number
   start: number
@@ -18,6 +18,8 @@ export default function TrimBar({ videoRef, duration, start, end, setTrim, strip
   strip: ReactNode
   /** Taller, for a spectrogram. */
   tall?: boolean
+  /** Keyframe times: shown as diamonds, which jump the playhead there. */
+  marks?: number[]
 }) {
   const track = useRef<HTMLDivElement>(null)
   const playhead = useRef<HTMLDivElement>(null)
@@ -90,6 +92,22 @@ export default function TrimBar({ videoRef, duration, start, end, setTrim, strip
         <div className="shade" style={{ left: pct(end), right: 0 }} />
         <div className="sel" style={{ left: pct(start), width: pct(end - start) }} />
         <div className="playhead" ref={playhead} />
+        {marks.map(t => (
+          <button
+            key={t}
+            type="button"
+            className="key-mark"
+            style={{ left: pct(t) }}
+            aria-label={`Keyframe at ${fmtTime(t)}`}
+            onPointerDown={e => {
+              e.stopPropagation()
+              const video = videoRef.current
+              if (!video) return
+              video.pause()
+              video.currentTime = t
+            }}
+          />
+        ))}
         <div className="trim-handle start" style={{ left: pct(start) }} onPointerDown={e => down('start', e)} aria-label="Trim start" />
         <div className="trim-handle end" style={{ left: pct(end) }} onPointerDown={e => down('end', e)} aria-label="Trim end" />
       </div>

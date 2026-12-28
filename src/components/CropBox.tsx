@@ -16,10 +16,11 @@ const clamp = (v: number, lo: number, hi: number) => max(lo, min(hi, v))
  * Draggable crop rectangle over the video. `ratio` locks the aspect, in normalized units (crop `w / h`,
  * i.e. the pixel aspect divided by the video's).
  */
-export default function CropBox({ crop, setCrop, ratio }: {
+export default function CropBox({ crop, setCrop, ratio, onDragStart }: {
   crop: Crop
   setCrop: (c: Crop) => void
   ratio: number | null
+  onDragStart?: () => void
 }) {
   const layer = useRef<HTMLDivElement>(null)
   const drag = useRef<{ mode: Mode, x0: number, y0: number, crop: Crop } | null>(null)
@@ -28,6 +29,7 @@ export default function CropBox({ crop, setCrop, ratio }: {
     e.stopPropagation()
     e.preventDefault()
     const rect = layer.current!.getBoundingClientRect()
+    onDragStart?.()
     drag.current = { mode, x0: e.clientX / rect.width, y0: e.clientY / rect.height, crop }
     ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
   }
