@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import CropBox from './components/CropBox'
 import Queue, { type Row } from './components/Queue'
 import Segmented, { type Option } from './components/Segmented'
+import Spectrogram from './components/Spectrogram'
 import Tooltip from './components/Tooltip'
 import TrimBar from './components/TrimBar'
 import { copies, encodeBitrate, estimateSize, extractAudio, probeMedia, type AudioFormat, type AudioResult, type MediaInfo } from './lib/audio'
@@ -13,6 +14,7 @@ import { useSettings } from './lib/settings'
 import { frameOrder, sampleTimes, type Direction } from './lib/timing'
 import { onLaunchFiles, takeSharedFiles } from './lib/intake'
 import { useFilmstrip } from './lib/useFilmstrip'
+import { useSpectrogram } from './lib/useSpectrogram'
 import './App.sass'
 
 const REPO = 'https://github.com/runsascoded/gify'
@@ -280,6 +282,8 @@ export default function App() {
   // Enough thumbnails to tile the trim bar (48px tall, at most ~720px wide) at the video's aspect ratio.
   const thumbCount = meta ? Math.max(4, Math.min(24, Math.round(Math.min(window.innerWidth, 720) / (48 * meta.width / meta.height)))) : 0
   const thumbs = useFilmstrip(file, thumbCount)
+  // Audio mode's trim bar shows the audio instead (computed on first use).
+  const spectrogram = useSpectrogram(file, meta?.duration ?? null, mode === 'audio' && !!audioInfo)
 
   const ar = aspectRatio(aspect)
   const ratio = ar && meta ? ar / (meta.width / meta.height) : null
@@ -531,7 +535,19 @@ export default function App() {
             </div>
             {meta && (
               <>
-                <TrimBar videoRef={videoRef} duration={meta.duration} start={start} end={end} setTrim={setTrim} thumbs={thumbs} />
+                <TrimBar
+                  videoRef={videoRef}
+                  duration={meta.duration}
+                  start={start}
+                  end={end}
+                  setTrim={setTrim}
+                  tall={mode === 'audio' && !!audioInfo}
+                  strip={mode === 'audio' && spectrogram ? <Spectrogram image={spectrogram} /> : (
+                    <div className="filmstrip">
+                      {thumbs.map((src, i) => <img key={i} src={src} alt="" draggable={false} />)}
+                    </div>
+                  )}
+                />
                 <div className="transport">
                   <Tooltip label="Set start to playhead ( [ )"><button type="button" onClick={setIn}>⇤</button></Tooltip>
                   <Tooltip label="Back one frame ( , )"><button type="button" onClick={() => step(-1)}>‹</button></Tooltip>

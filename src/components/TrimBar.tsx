@@ -1,4 +1,4 @@
-import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { fmtTime } from '../lib/format'
 
 const { max, min } = Math
@@ -8,14 +8,16 @@ const MIN_LEN = 0.1
 
 type Drag = 'start' | 'end' | 'scrub'
 
-/** Filmstrip with draggable in/out handles and a playhead; tapping or dragging the strip scrubs. */
-export default function TrimBar({ videoRef, duration, start, end, setTrim, thumbs }: {
+/** A strip (filmstrip, spectrogram) with draggable in/out handles and a playhead; tapping or dragging it scrubs. */
+export default function TrimBar({ videoRef, duration, start, end, setTrim, strip, tall }: {
   videoRef: RefObject<HTMLVideoElement | null>
   duration: number
   start: number
   end: number
   setTrim: (start: number, end: number) => void
-  thumbs: string[]
+  strip: ReactNode
+  /** Taller, for a spectrogram. */
+  tall?: boolean
 }) {
   const track = useRef<HTMLDivElement>(null)
   const playhead = useRef<HTMLDivElement>(null)
@@ -81,11 +83,9 @@ export default function TrimBar({ videoRef, duration, start, end, setTrim, thumb
 
   const pct = (t: number) => `${(t / duration) * 100}%`
   return (
-    <div className="trim">
+    <div className={`trim${tall ? ' tall' : ''}`}>
       <div className="trim-track" ref={track} onPointerDown={e => down('scrub', e)} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
-        <div className="filmstrip">
-          {thumbs.map((src, i) => <img key={i} src={src} alt="" draggable={false} />)}
-        </div>
+        {strip}
         <div className="shade" style={{ left: 0, width: pct(start) }} />
         <div className="shade" style={{ left: pct(end), right: 0 }} />
         <div className="sel" style={{ left: pct(start), width: pct(end - start) }} />

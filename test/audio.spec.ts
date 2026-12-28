@@ -146,3 +146,22 @@ test('M4A at 1.5× re-encodes', async ({ page }) => {
   expect(probe(path)).toEqual({ codec: 'aac', channels: 2, sampleRate: 48000, duration: '2.687' })
   expect(frequencies(path)).toEqual([440, 660])
 })
+
+test('spectrogram in the trim bar shows the tones', async ({ page }) => {
+  await setup(page, 'h264-aac.mp4')
+  const canvas = page.locator('.trim canvas.spectrogram')
+  await expect(canvas).toHaveAttribute('width', '1024')
+  // The two brightest bands mid-clip, as frequencies (bands are log-spaced, 50 Hz–16 kHz, 96 rows, top = high).
+  const bands = await canvas.evaluate((c: HTMLCanvasElement) => new Promise<number[]>(resolve => {
+    const read = () => {
+      const { data, height } = c.getContext('2d')!.getImageData(c.width / 2, 0, 1, c.height)
+      if (data[3] === 0) return requestAnimationFrame(read)
+      const luma = Array.from({ length: height }, (_, y) => data[y * 4] + data[y * 4 + 1] + data[y * 4 + 2])
+      const top = luma.map((l, y) => [l, y]).sort((a, b) => b[0] - a[0]).slice(0, 2).map(([, y]) => height - 1 - y)
+      resolve(top.map(r => 50 * 320 ** ((r + 0.5) / height)).sort((a, b) => a - b))
+    }
+    read()
+  }))
+  // Band centers are within 3% of the tones (bands are ~6% wide).
+  expect(bands.map((f, i) => Math.abs(f / [440, 660][i] - 1) < 0.03)).toEqual([true, true])
+})
