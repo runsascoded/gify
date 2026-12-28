@@ -65,6 +65,8 @@ const SRC = `${FIXTURES}/h264-aac.mp4`
 test('M4A copies AAC packets bit-for-bit', async ({ page }) => {
   const { path, filename } = await extract(page, 'copy', 'h264-aac.mp4')
   expect(filename).toBe('h264-aac.m4a')
+  // Chrome's Web Share allowlist has `audio/x-m4a` but not `audio/mp4` (rejected as "Permission denied").
+  expect(await page.evaluate(async () => (await (await fetch(document.querySelector('audio')!.src)).blob()).type)).toBe('audio/x-m4a')
   // Copies end on whole AAC frames (1024 samples): the source's edit list trims its last frame's encoder padding
   // (192000 samples), the copy keeps it (192512).
   expect(probe(path)).toEqual({ codec: 'aac', channels: 2, sampleRate: 48000, duration: '4.011' })

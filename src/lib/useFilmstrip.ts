@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { exactSource } from './source'
 
 const THUMB_HEIGHT = 72
 
@@ -10,8 +11,8 @@ export function useFilmstrip(file: File | null, count: number): string[] {
     let cancelled = false
     ;(async () => {
       // Loaded on first use, so the initial page (just a file picker) stays small.
-      const { ALL_FORMATS, BlobSource, CanvasSink, Input } = await import('mediabunny')
-      const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+      const { ALL_FORMATS, CanvasSink, CustomSource, Input } = await import('mediabunny')
+      const input = new Input({ source: exactSource(CustomSource, file), formats: ALL_FORMATS })
       try {
         const track = await input.getPrimaryVideoTrack()
         if (!track || !await track.canDecode()) return

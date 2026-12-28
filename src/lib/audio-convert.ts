@@ -1,7 +1,8 @@
 import {
-  ALL_FORMATS, BlobSource, BufferTarget, Conversion, ConversionCanceledError, Input, Mp4OutputFormat, Output,
+  ALL_FORMATS, BufferTarget, Conversion, ConversionCanceledError, CustomSource, Input, Mp4OutputFormat, Output,
   WavOutputFormat, type DiscardedTrack,
 } from 'mediabunny'
+import { exactSource } from './source'
 import { copies, MIME, type AudioOptions } from './audio'
 
 const REASONS: Partial<Record<DiscardedTrack['reason'], string>> = {
@@ -25,7 +26,7 @@ export async function convert(
   onProgress: (frac: number) => void,
   ctl: Ctl,
 ): Promise<{ blob: Blob, copied: boolean }> {
-  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+  const input = new Input({ source: exactSource(CustomSource, file), formats: ALL_FORMATS })
   try {
     const track = await input.getPrimaryAudioTrack()
     if (!track) throw new Error('This video has no audio track')

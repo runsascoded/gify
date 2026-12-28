@@ -327,7 +327,9 @@ export default function App() {
     try {
       await navigator.share({ files: [outFile] })
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') setError((e as Error).message)
+      const { name, message } = e as Error
+      if (name === 'NotAllowedError') setError(`This browser won't share this file (${message}): use Download instead`)
+      else if (name !== 'AbortError') setError(message)
     }
   }
   const actions = out && (

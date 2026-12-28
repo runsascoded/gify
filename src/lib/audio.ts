@@ -1,4 +1,5 @@
 import type { AudioCodec } from 'mediabunny'
+import { exactSource } from './source'
 
 export type AudioFormat = 'm4a' | 'wav'
 
@@ -25,14 +26,16 @@ export type AudioJob = {
   cancel: () => void
 }
 
-export const MIME: Record<AudioFormat, string> = { m4a: 'audio/mp4', wav: 'audio/wav' }
+// `audio/x-m4a`, not `audio/mp4`: Chrome's Web Share allowlist (desktop and Android) only has the former, and rejects
+// anything else with "Permission denied", even though `canShare()` says yes.
+export const MIME: Record<AudioFormat, string> = { m4a: 'audio/x-m4a', wav: 'audio/wav' }
 
 /** Whether `format` can carry `codec` without re-encoding. */
 export const copies = (format: AudioFormat, codec: AudioCodec | null) => format === 'm4a' && codec === 'aac'
 
 export async function probeAudio(file: File): Promise<AudioInfo | null> {
-  const { ALL_FORMATS, BlobSource, Input } = await import('mediabunny')
-  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+  const { ALL_FORMATS, CustomSource, Input } = await import('mediabunny')
+  const input = new Input({ source: exactSource(CustomSource, file), formats: ALL_FORMATS })
   try {
     const track = await input.getPrimaryAudioTrack()
     return track ? { codec: track.codec, channels: track.numberOfChannels, sampleRate: track.sampleRate } : null
