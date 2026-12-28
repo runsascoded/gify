@@ -19,7 +19,8 @@ export type EncodeOptions = {
   direction: Direction
 }
 
-export type EncodeRequest = { file: File, opts: EncodeOptions }
+/** Make the GIF, or (`estimate`) just estimate its size. */
+export type EncodeRequest = { file: File, opts: EncodeOptions, estimate?: boolean }
 
 export type Phase = 'decode' | 'encode'
 
@@ -37,6 +38,7 @@ export type EncodeResult = {
 export type WorkerMsg =
   | { type: 'progress', phase: Phase, done: number, total: number }
   | { type: 'done', bytes: ArrayBuffer, width: number, height: number, frames: number, duration: number }
+  | { type: 'estimate', bytes: number }
   | { type: 'error', message: string }
 
 export type EncodeJob = {
@@ -84,4 +86,23 @@ export function encodeGif(
       reject(new DOMException('Cancelled', 'AbortError'))
     },
   }
+}
+
+/** Estimated GIF size in bytes (see the worker's `estimate`); cancel terminates the worker, leaving `result` pending. */
+export function estimateGif(file: File, opts: EncodeOptions): { result: Promise<number>, cancel: () => void } {
+  const worker = new Worker(new URL('./encode.worker.ts', import.meta.url), { type: 'module' })
+  const result = new Promise<number>((res, rej) => {
+    worker.onmessage = ({ data }: MessageEvent<WorkerMsg>) => {
+      if (data.type === 'estimate') res(data.bytes)
+      else if (data.type === 'error') rej(new Error(data.message))
+      else return
+      worker.terminate()
+    }
+    worker.onerror = e => {
+      worker.terminate()
+      rej(new Error(e.message || 'Encoder worker failed'))
+    }
+  })
+  worker.postMessage({ file, opts, estimate: true } satisfies EncodeRequest)
+  return { result, cancel: () => worker.terminate() }
 }

@@ -57,26 +57,44 @@ export function estimateSize(info: AudioInfo, { start, end, format, speed }: Aud
   return encodeBitrate(info) / 8 * duration
 }
 
+export type VideoInfo = {
+  /** Codec string (e.g. `avc1.640033`), else the codec's name, if known. */
+  codec: string | null
+  /** Display dimensions (rotation applied). */
+  width: number
+  height: number
+  /** Whether WebCodecs can decode it, which making a GIF needs (independent of whether `<video>` can play it). */
+  decodable: boolean
+}
+
 export type MediaInfo = {
   /** Seconds: the video track's (audio can run a little longer, to a whole AAC frame), else the container's. */
   duration: number
+  video: VideoInfo | null
   audio: AudioInfo | null
 }
 
-/** Duration and audio track details: metadata only, so cheap even for large files. */
+/** Duration, and video and audio track details: metadata only, so cheap even for large files. */
 export async function probeMedia(file: File): Promise<MediaInfo> {
   const { ALL_FORMATS, CustomSource, Input } = await import('mediabunny')
   const input = new Input({ source: exactSource(CustomSource, file), formats: ALL_FORMATS })
   try {
-    const video = await input.getPrimaryVideoTrack()
-    const duration = await (video ?? input).computeDuration()
-    const track = await input.getPrimaryAudioTrack()
-    if (!track) return { duration, audio: null }
+    const track = await input.getPrimaryVideoTrack()
+    const duration = await (track ?? input).computeDuration()
+    const video = track && {
+      codec: await track.getCodecParameterString() ?? await track.getCodec(),
+      width: await track.getDisplayWidth(),
+      height: await track.getDisplayHeight(),
+      decodable: await track.canDecode(),
+    }
+    const audio = await input.getPrimaryAudioTrack()
+    if (!audio) return { duration, video, audio: null }
     // Packet metadata only (sizes, timestamps): for MP4 / MOV, a walk over the sample table.
-    const { averageBitrate } = await track.computePacketStats()
+    const { averageBitrate } = await audio.computePacketStats()
     return {
       duration,
-      audio: { codec: track.codec, channels: track.numberOfChannels, sampleRate: track.sampleRate, bitrate: averageBitrate || null },
+      video,
+      audio: { codec: audio.codec, channels: audio.numberOfChannels, sampleRate: audio.sampleRate, bitrate: averageBitrate || null },
     }
   } finally {
     input.dispose()

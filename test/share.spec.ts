@@ -19,7 +19,7 @@ const stashed = (page: Page) => page.evaluate(async () => (await (await caches.o
 
 test('share target: a video POSTed to /share opens in the editor', async ({ page }) => {
   await shareTo(page, ['hevc-portrait.mov'])
-  await expect(page.locator('.plan')).toHaveText('270×480 · 75 frames · 5.00s')
+  await expect(page.locator('.plan .frames')).toHaveText('270×480 · 75 frames · 5.00s')
   // The `?shared=1` marker is stripped, and the stashed copy is gone (a reload doesn't re-open it).
   expect(new URL(page.url()).search).toBe('')
   expect(await stashed(page)).toEqual([])

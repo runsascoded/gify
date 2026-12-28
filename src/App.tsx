@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import CropBox from './components/CropBox'
+import Poster from './components/Poster'
 import Queue, { type Row } from './components/Queue'
 import Segmented, { type Option } from './components/Segmented'
 import Spectrogram from './components/Spectrogram'
@@ -7,13 +8,14 @@ import Tooltip from './components/Tooltip'
 import TrimBar from './components/TrimBar'
 import { copies, encodeBitrate, estimateSize, extractAudio, probeMedia, type AudioFormat, type AudioResult, type MediaInfo } from './lib/audio'
 import type { Dither } from './lib/dither'
-import { encodeGif, type EncodeResult } from './lib/encode'
+import { encodeGif, type EncodeOptions, type EncodeResult } from './lib/encode'
 import { fmtBytes, fmtTime } from './lib/format'
 import { centeredCrop, cropPx, FULL, outputSize, type Crop } from './lib/geometry'
-import { useSettings } from './lib/settings'
+import { useSettings, type Settings } from './lib/settings'
 import { frameOrder, sampleTimes, type Direction } from './lib/timing'
 import { onLaunchFiles, takeSharedFiles } from './lib/intake'
 import { useFilmstrip } from './lib/useFilmstrip'
+import { useGifEstimate } from './lib/useGifEstimate'
 import { useSpectrogram } from './lib/useSpectrogram'
 import './App.sass'
 
@@ -94,6 +96,14 @@ type Item = {
   error?: string
 }
 
+/** `MediaError` codes' meanings. */
+const MEDIA_ERRORS = ['unknown error', 'loading was aborted', 'network error', 'decoding failed', 'format or codec not supported']
+
+/** The GIF settings, for one video's trim and crop. */
+const gifOptions = (s: Settings, start: number, end: number, crop: Crop): EncodeOptions => ({
+  start, end, crop, size: s.size, fps: s.fps, speed: s.speed, colors: s.colors, dither: s.dither, lossy: s.lossy, loop: s.loop, direction: s.direction,
+})
+
 const isVideo = (f: File) => f.type.startsWith('video/') || /\.(mov|mp4|m4v|webm|mkv)$/i.test(f.name)
 const stem = (f: File) => f.name.replace(/\.[^.]+$/, '') || 'video'
 const revoke = (it: Item) => [it.gif, it.audio].forEach(o => { if (o) URL.revokeObjectURL(o.url) })
@@ -114,7 +124,12 @@ export default function App() {
   const [items, setItems] = useState<Item[]>([])
   const [curId, setCurId] = useState<number | null>(null)
   const [src, setSrc] = useState<string | null>(null)
-  const [meta, setMeta] = useState<Meta | null>(null)
+  /** The loaded `<video>`'s duration and dimensions. */
+  const [videoMeta, setVideoMeta] = useState<Meta | null>(null)
+  /** Why the `<video>` couldn't load the current video, if it couldn't. */
+  const [loadError, setLoadError] = useState<string | null>(null)
+  /** The probe's duration and dimensions, standing in for a video the `<video>` couldn't load. */
+  const [probed, setProbed] = useState<{ id: number, meta: Meta } | null>(null)
   // The <video> exists whenever `meta` is set; effects key off `meta`, handlers read the ref.
   const videoRef = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
@@ -132,6 +147,12 @@ export default function App() {
 
   const item = items.find(it => it.id === curId) ?? null
   const file = item?.file ?? null
+  // The `<video>`'s metadata; failing that, the probe's: a video this browser can't play may still decode for a GIF,
+  // so the editor still works, minus the live preview.
+  const info = item?.info
+  const vinfo = info?.video
+  const meta = videoMeta ?? (loadError !== null && probed?.id === curId ? probed.meta : null)
+  const noPreview = !videoMeta && meta !== null
   // The current video's edits live on its item; `meta` is the loaded <video>'s.
   const [start, end] = item?.trim ?? [0, meta?.duration ?? 0]
   const crop = item?.crop ?? FULL
@@ -146,7 +167,8 @@ export default function App() {
   const select = useCallback((it: Item) => {
     setCurId(it.id)
     setSrc(URL.createObjectURL(it.file))
-    setMeta(null)
+    setVideoMeta(null)
+    setLoadError(null)
     setError(null)
   }, [])
 
@@ -182,7 +204,8 @@ export default function App() {
       else {
         setCurId(null)
         setSrc(null)
-        setMeta(null)
+        setVideoMeta(null)
+        setLoadError(null)
       }
     }
   }, [items, curId, progress, select])
@@ -276,8 +299,27 @@ export default function App() {
   const onLoadedMetadata = () => {
     const video = videoRef.current
     if (!video) return
-    setMeta({ duration: video.duration, width: video.videoWidth, height: video.videoHeight })
+    setVideoMeta({ duration: video.duration, width: video.videoWidth, height: video.videoHeight })
   }
+  const onVideoError = () => {
+    const e = videoRef.current?.error
+    const why = MEDIA_ERRORS[e?.code ?? 0] ?? MEDIA_ERRORS[0]
+    setLoadError(e?.message ? `${why}: ${e.message}` : why)
+    if (item) {
+      const { id } = item
+      void probe(item).then(info => {
+        if (info?.video) setProbed({ id, meta: { duration: info.duration, width: info.video.width, height: info.video.height } })
+      })
+    }
+  }
+
+  // Shown with the preview: loading, or why it can't play (and whether a GIF can still be made).
+  const stageNote = loadError !== null ? [
+    `This browser can't play this video${vinfo?.codec ? ` (${vinfo.codec})` : ''}: ${loadError}.`,
+    info === undefined ? 'Checking whether it can still be converted…'
+      : vinfo?.decodable ? 'No live preview, but trimming, cropping and making a GIF still work.'
+        : "It can't decode it to make a GIF either.",
+  ].join(' ') : null
 
   // Enough thumbnails to tile the trim bar (48px tall, at most ~720px wide) at the video's aspect ratio.
   const thumbCount = meta ? Math.max(4, Math.min(24, Math.round(Math.min(window.innerWidth, 720) / (48 * meta.width / meta.height)))) : 0
@@ -303,6 +345,7 @@ export default function App() {
     const frames = frameOrder(n, settings.direction).length
     return { ...dims, frames, duration: frames / settings.fps }
   })()
+  const estimate = useGifEstimate(file, mode === 'gif' && meta ? gifOptions(settings, start, end, crop) : null)
 
   // Videos a batch in this mode would process: all of them, less (for audio) those known to have no audio track.
   const targets = useMemo(
@@ -333,7 +376,7 @@ export default function App() {
           if (!duration) throw new Error("Couldn't read this video")
           const [s, e] = it.trim ?? [0, duration]
           if (mode === 'gif') {
-            const j = encodeGif(it.file, { start: s, end: e, crop: it.crop, ...settings }, (phase, done, total) =>
+            const j = encodeGif(it.file, gifOptions(settings, s, e, it.crop), (phase, done, total) =>
               report(`${phase === 'decode' ? 'Decoding' : 'Encoding'} ${done}/${total}`, total ? (phase === 'decode' ? 0 : 0.5) + done / total / 2 : 0))
             ctl.cancel = j.cancel
             const r = await j.result
@@ -372,10 +415,10 @@ export default function App() {
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current
-    if (!video) return
+    if (!video || noPreview) return
     if (video.paused) void video.play()
     else video.pause()
-  }, [])
+  }, [noPreview])
 
   const step = useCallback((dir: number) => {
     const video = videoRef.current
@@ -442,14 +485,20 @@ export default function App() {
       <a className="button" href={out.url} download={out.name}>Download</a>
     </div>
   )
+  /** Size · duration · dimensions: the loaded video's, else the probe's. */
+  const detailOf = (it: Item) => {
+    const m = it.id === curId ? meta : null
+    const v = it.info?.video
+    const duration = m?.duration ?? it.info?.duration
+    const dims = m ? `${m.width}×${m.height}` : v ? `${v.width}×${v.height}` : null
+    return [fmtBytes(it.file.size), duration === undefined ? null : fmtTime(duration), dims].filter(Boolean).join(' · ')
+  }
   const rows: Row[] = items.map(it => {
     const o = outOf(it, mode)
-    const dims = it.id === curId && meta ? `${meta.width}×${meta.height}` : null
-    const duration = (it.id === curId ? meta?.duration : undefined) ?? it.info?.duration
     return {
       id: it.id,
       name: it.file.name,
-      detail: [fmtBytes(it.file.size), duration === undefined ? null : fmtTime(duration), dims].filter(Boolean).join(' · '),
+      detail: detailOf(it),
       status: progress?.id === it.id ? `${Math.round(progress.itemFrac * 100)}%`
         : o ? `✓ ${fmtBytes(o.blob.size)}`
           : mode === 'audio' && it.info && !it.info.audio ? 'no audio' : undefined,
@@ -529,10 +578,13 @@ export default function App() {
                 onLoadedMetadata={onLoadedMetadata}
                 onPlay={() => setPlaying(true)}
                 onPause={() => setPlaying(false)}
-                onError={() => setError("This browser can't play this video")}
+                onError={onVideoError}
               />
+              {noPreview && <Poster videoRef={videoRef} thumbs={thumbs} duration={meta.duration} />}
+              {!meta && !loadError && <div className="stage-loading">Loading video…</div>}
               {meta && mode === 'gif' && <CropBox crop={crop} setCrop={setCrop} ratio={ratio} />}
             </div>
+            {stageNote && <div className="stage-note" role="alert">{stageNote}</div>}
             {meta && (
               <>
                 <TrimBar
@@ -552,7 +604,7 @@ export default function App() {
                   <Tooltip label="Set start to playhead ( [ )"><button type="button" onClick={setIn}>⇤</button></Tooltip>
                   <Tooltip label="Back one frame ( , )"><button type="button" onClick={() => step(-1)}>‹</button></Tooltip>
                   <Tooltip label="Play / pause (space)">
-                    <button type="button" className="play" onClick={togglePlay}>{playing ? '❚❚' : '▶'}</button>
+                    <button type="button" className="play" onClick={togglePlay} disabled={noPreview}>{playing ? '❚❚' : '▶'}</button>
                   </Tooltip>
                   <Tooltip label="Forward one frame ( . )"><button type="button" onClick={() => step(1)}>›</button></Tooltip>
                   <Tooltip label="Set end to playhead ( ] )"><button type="button" onClick={setOut}>⇥</button></Tooltip>
@@ -561,7 +613,7 @@ export default function App() {
             )}
           </section>
 
-          {meta && (
+          {file && (
             <section className="controls">
               {items.length > 1 ? (
                 <Queue
@@ -580,7 +632,7 @@ export default function App() {
               ) : file && (
                 <div className="input-info">
                   <Tooltip label={file.name}><span className="name">{file.name}</span></Tooltip>
-                  <span>{fmtBytes(file.size)} · {meta.width}×{meta.height} · {fmtTime(meta.duration)}</span>
+                  <span>{item && detailOf(item)}</span>
                   <Tooltip label="Add more videos, to convert together">
                     <button type="button" className="add" onClick={addVideos} aria-label="Add videos">+</button>
                   </Tooltip>
@@ -611,7 +663,12 @@ export default function App() {
 
                   {plan && (
                     <div className="plan">
-                      {plan.width}×{plan.height} · {plan.frames} frames · {plan.duration.toFixed(2)}s
+                      <span className="frames">{plan.width}×{plan.height} · {plan.frames} frames · {plan.duration.toFixed(2)}s</span>
+                      <Tooltip label="Estimated from a few sample frames, encoded with these settings">
+                        <span className={`size${estimate.pending ? ' pending' : ''}`}>
+                          {estimate.bytes !== null ? ` · ~${fmtBytes(estimate.bytes)}` : estimate.pending ? ' · estimating size…' : ''}
+                        </span>
+                      </Tooltip>
                     </div>
                   )}
                 </>

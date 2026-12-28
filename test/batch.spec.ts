@@ -48,12 +48,12 @@ test('GIFs from two videos, each with its own trim', async ({ page }) => {
   ])
   // Trim the second video to [1, 3]; the first keeps its full 6s.
   await page.getByRole('button', { name: /^hevc-portrait\.mov/ }).click()
-  await expect(page.locator('.plan')).toHaveText('270×480 · 75 frames · 5.00s')
+  await expect(page.locator('.plan .frames')).toHaveText('270×480 · 75 frames · 5.00s')
   await trimAt(page, 1, '[')
   await trimAt(page, 3, ']')
-  await expect(page.locator('.plan')).toHaveText('270×480 · 30 frames · 2.00s')
+  await expect(page.locator('.plan .frames')).toHaveText('270×480 · 30 frames · 2.00s')
   await page.getByRole('button', { name: /^h264-landscape\.mp4/ }).click()
-  await expect(page.locator('.plan')).toHaveText('480×270 · 90 frames · 6.00s')
+  await expect(page.locator('.plan .frames')).toHaveText('480×270 · 90 frames · 6.00s')
 
   await page.getByRole('button', { name: 'Make 2 GIFs' }).click()
   await expect.poll(() => rows(page), { timeout: 60_000 }).toEqual([
@@ -124,6 +124,6 @@ test('add and remove videos', async ({ page }) => {
   // Removing the current video selects the next; one left drops back to the single-video layout.
   await page.getByRole('button', { name: 'Remove h264-aac.mp4' }).click()
   await expect(page.locator('.queue')).toHaveCount(0)
-  await expect(page.locator('.input-info')).toHaveText(/^mono-aac\.mp4[\d.]+ KB · 320×240 · 0:03\.00\+$/)
+  await expect(page.locator('.input-info')).toHaveText(/^mono-aac\.mp4[\d.]+ KB · 0:03\.00 · 320×240\+$/)
   await expect(page.getByRole('button', { name: 'Make GIF' })).toBeVisible()
 })

@@ -28,3 +28,6 @@ fi
 # 3s H.264 + mono AAC (44.1kHz, 1kHz): a second audio source, with a different layout, for batches.
 [ -f "$out/mono-aac.mp4" ] || ff -f lavfi -i "testsrc2=s=320x240:r=30:d=3" -f lavfi -i "sine=f=1000:r=44100:d=3" \
   -map 0:v -map 1:a -c:v libx264 -pix_fmt yuv420p -c:a aac -ac 1 -b:a 96k "$out/mono-aac.mp4"
+
+# 3s MPEG-4 Part 2 (MP4): demuxes fine, but Chrome can neither play nor decode it.
+[ -f "$out/mpeg4.mp4" ] || ff -f lavfi -i "testsrc2=s=320x240:r=30:d=3" -c:v mpeg4 -q:v 5 "$out/mpeg4.mp4"

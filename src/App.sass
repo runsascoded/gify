@@ -103,6 +103,25 @@
       display: block
       width: 100%
       height: 100%
+    .poster
+      position: absolute
+      inset: 0
+      width: 100%
+      height: 100%
+      pointer-events: none
+    .stage-loading
+      position: absolute
+      inset: 0
+      display: flex
+      align-items: center
+      justify-content: center
+      color: #8b949e
+      font-size: 0.9rem
+      pointer-events: none
+
+  .stage-note
+    color: var(--warn)
+    font-size: 0.85rem
 
   .crop-layer
     position: absolute
@@ -293,6 +312,10 @@
     color: var(--fg-mute)
     font-size: 0.85rem
     font-family: var(--mono)
+    .size
+      cursor: help
+      &.pending
+        opacity: 0.5
 
   .input-info
     display: flex
