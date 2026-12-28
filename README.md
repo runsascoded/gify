@@ -17,6 +17,7 @@ Live at **[gif.rbw.sh]**.
   - **Listen** at 0.5–2× (pitch kept) while trimming, independently of **Speed**: the file's tempo, also pitch-kept (time-stretched, then re-encoded at the source's bitrate).
 - **Batches**: open (or share) several videos, or add more with **+**; each keeps its own trim and crop. One tap makes a GIF from each, or extracts each one's audio, with the current settings; then **Share all** / **Download all**.
 - **Share or download** results, via the system share sheet where supported.
+- **Dark by default**, with Light / Dark / System (follow the OS) in the header, remembered per browser.
 
 Keyboard: `space` play / pause, `[` `]` set start / end at the playhead, `,` `.` step one frame, `k` add / remove a keyframe, `Enter` make GIF / extract audio.
 

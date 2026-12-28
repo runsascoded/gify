@@ -6,6 +6,13 @@
     <title>GIF — video to GIF converter</title>
     <meta name="description" content="Static, browser-only video → GIF converter and audio extractor. Trim, crop, resize, speed, loop. No uploads, no ads." />
     <meta name="theme-color" content="#0d1117" />
+    <script>
+      // Apply a non-default theme before first paint (see src/lib/theme.ts).
+      try {
+        const t = localStorage.getItem('gify:theme')
+        if (t === 'light' || t === 'system') document.documentElement.dataset.theme = t
+      } catch {}
+    </script>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />

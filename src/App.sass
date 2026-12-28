@@ -40,6 +40,15 @@
           color: var(--accent)
       .info
         cursor: help
+    .tools
+      display: flex
+      align-items: center
+      gap: 0.5rem
+    .theme .segmented button
+      min-width: 0
+      padding: 0.15rem 0.45rem
+      &:not(.on)
+        color: var(--fg-mute)
 
   button, .button
     font: inherit
@@ -416,7 +425,7 @@
     .status
       flex-shrink: 0
       &.error
-        color: #d1242f
+        color: var(--err)
         cursor: help
     .remove
       border: none
@@ -465,7 +474,7 @@
         transition: width 0.1s linear
 
   .error
-    color: #d1242f
+    color: var(--err)
     font-size: 0.9rem
 
   .result

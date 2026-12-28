@@ -6,6 +6,7 @@ import Queue, { type Row } from './components/Queue'
 import Segmented, { type Option } from './components/Segmented'
 import Spectrogram from './components/Spectrogram'
 import Tooltip from './components/Tooltip'
+import ThemeToggle from './components/ThemeToggle'
 import TrimBar from './components/TrimBar'
 import { copies, encodeBitrate, estimateSize, extractAudio, probeMedia, type AudioFormat, type AudioResult, type MediaInfo } from './lib/audio'
 import type { Dither } from './lib/dither'
@@ -571,11 +572,14 @@ export default function App() {
           </Tooltip>
           <a className="gh" href={REPO} target="_blank" rel="noopener noreferrer" aria-label="Source on GitHub"><GitHubIcon /></a>
         </div>
-        {file && (
-          <button type="button" className="change" onClick={pick}>
-            {items.length > 1 ? 'Change videos' : 'Change video'}
-          </button>
-        )}
+        <div className="tools">
+          <ThemeToggle />
+          {file && (
+            <button type="button" className="change" onClick={pick}>
+              {items.length > 1 ? 'Change videos' : 'Change video'}
+            </button>
+          )}
+        </div>
       </header>
 
       <input

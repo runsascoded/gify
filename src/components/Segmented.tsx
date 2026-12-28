@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react'
 import Tooltip from './Tooltip'
 
-export type Option<T> = { value: T, label: ReactNode, tip?: ReactNode }
+/** `name`: the accessible name, when `label` is only a glyph. */
+export type Option<T> = { value: T, label: ReactNode, name?: string, tip?: ReactNode }
 
 /** A row of mutually exclusive buttons: one tap per choice, no dropdown. */
 export default function Segmented<T extends string | number | boolean>({ label, value, options, onChange }: {
@@ -19,6 +20,7 @@ export default function Segmented<T extends string | number | boolean>({ label, 
             type="button"
             role="radio"
             aria-checked={o.value === value}
+            aria-label={o.name}
             className={o.value === value ? 'on' : undefined}
             onClick={() => onChange(o.value)}
           >

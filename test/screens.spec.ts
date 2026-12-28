@@ -69,3 +69,20 @@ test('phone layout, keyframes', async ({ page }) => {
   await expect(page.locator('.plan .size')).not.toHaveClass(/pending/, { timeout: 30_000 })
   await page.screenshot({ path: 'tmp/shots/phone-keyframes.png', fullPage: true })
 })
+
+test.describe('desktop', () => {
+  const { userAgent, deviceScaleFactor } = devices['Desktop Chrome']
+  test.use({ userAgent, deviceScaleFactor, isMobile: false, hasTouch: false, viewport: { width: 1440, height: 900 } })
+  for (const theme of ['dark', 'light'] as const) {
+    test(`desktop layout, ${theme}`, async ({ page }) => {
+      await mkdir('tmp/shots', { recursive: true })
+      await page.goto('/')
+      if (theme === 'light') await page.getByRole('radio', { name: 'Light', exact: true }).click()
+      await page.screenshot({ path: `tmp/shots/desktop-empty-${theme}.png` })
+      await page.locator('input[type=file]').setInputFiles(['h264-landscape.mp4', 'hevc-portrait.mov'].map(f => `${FIXTURES}/${f}`))
+      await expect(page.locator('.plan .size')).not.toHaveClass(/pending/, { timeout: 30_000 })
+      await page.evaluate(() => document.querySelector('video')!.pause())
+      await page.screenshot({ path: `tmp/shots/desktop-${theme}.png` })
+    })
+  }
+})
