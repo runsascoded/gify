@@ -120,7 +120,7 @@ test('video without audio', async ({ page }) => {
 
 test('plan: source, output and estimated size', async ({ page }) => {
   await setup(page, 'h264-aac.mp4')
-  await expect(page.locator('.input-info')).toHaveText(/^h264-aac\.mp4[\d.]+ KB · 640×360 · 0:04\.00$/)
+  await expect(page.locator('.input-info')).toHaveText(/^h264-aac\.mp4[\d.]+ KB · 640×360 · 0:04\.00\+$/)
   const plan = page.locator('.plan')
   await expect(plan).toHaveText('AAC · 129 kb/s · stereo · 48 kHz → copied as-is · 0:04.00 · ~63 KB')
   await page.getByRole('radiogroup', { name: 'Speed' }).getByRole('radio', { name: '2×' }).click()

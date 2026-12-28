@@ -32,3 +32,14 @@ test('phone layout, audio', async ({ page }) => {
   await page.evaluate(() => document.querySelector('video')!.pause())
   await page.screenshot({ path: 'tmp/shots/phone-audio.png', fullPage: true })
 })
+
+test('phone layout, batch', async ({ page }) => {
+  await mkdir('tmp/shots', { recursive: true })
+  await page.goto('/')
+  await page.locator('input[type=file]').setInputFiles(['h264-aac.mp4', 'h264-landscape.mp4', 'mono-aac.mp4'].map(f => `${FIXTURES}/${f}`))
+  await page.getByRole('radio', { name: 'Audio', exact: true }).click()
+  await page.getByRole('button', { name: 'Extract audio from 2 videos' }).click()
+  await expect(page.getByRole('button', { name: 'Download all (2)' })).toBeVisible()
+  await page.evaluate(() => document.querySelector('video')!.pause())
+  await page.screenshot({ path: 'tmp/shots/phone-batch.png', fullPage: true })
+})

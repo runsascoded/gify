@@ -54,19 +54,26 @@ export function estimateSize(info: AudioInfo, { start, end, format, speed }: Aud
   return encodeBitrate(info) / 8 * duration
 }
 
-export async function probeAudio(file: File): Promise<AudioInfo | null> {
+export type MediaInfo = {
+  /** Seconds: the video track's (audio can run a little longer, to a whole AAC frame), else the container's. */
+  duration: number
+  audio: AudioInfo | null
+}
+
+/** Duration and audio track details: metadata only, so cheap even for large files. */
+export async function probeMedia(file: File): Promise<MediaInfo> {
   const { ALL_FORMATS, CustomSource, Input } = await import('mediabunny')
   const input = new Input({ source: exactSource(CustomSource, file), formats: ALL_FORMATS })
   try {
+    const video = await input.getPrimaryVideoTrack()
+    const duration = await (video ?? input).computeDuration()
     const track = await input.getPrimaryAudioTrack()
-    if (!track) return null
+    if (!track) return { duration, audio: null }
     // Packet metadata only (sizes, timestamps): for MP4 / MOV, a walk over the sample table.
     const { averageBitrate } = await track.computePacketStats()
     return {
-      codec: track.codec,
-      channels: track.numberOfChannels,
-      sampleRate: track.sampleRate,
-      bitrate: averageBitrate || null,
+      duration,
+      audio: { codec: track.codec, channels: track.numberOfChannels, sampleRate: track.sampleRate, bitrate: averageBitrate || null },
     }
   } finally {
     input.dispose()

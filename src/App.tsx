@@ -1,21 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import CropBox from './components/CropBox'
+import Queue, { type Row } from './components/Queue'
 import Segmented, { type Option } from './components/Segmented'
 import Tooltip from './components/Tooltip'
 import TrimBar from './components/TrimBar'
-import { copies, encodeBitrate, estimateSize, extractAudio, probeAudio, type AudioFormat, type AudioInfo, type AudioResult } from './lib/audio'
+import { copies, encodeBitrate, estimateSize, extractAudio, probeMedia, type AudioFormat, type AudioResult, type MediaInfo } from './lib/audio'
 import type { Dither } from './lib/dither'
 import { encodeGif, type EncodeResult } from './lib/encode'
 import { fmtBytes, fmtTime } from './lib/format'
 import { centeredCrop, cropPx, FULL, outputSize, type Crop } from './lib/geometry'
 import { useSettings } from './lib/settings'
 import { frameOrder, sampleTimes, type Direction } from './lib/timing'
-import { onLaunchFile, takeSharedFile } from './lib/intake'
+import { onLaunchFiles, takeSharedFiles } from './lib/intake'
 import { useFilmstrip } from './lib/useFilmstrip'
 import './App.sass'
 
 const REPO = 'https://github.com/runsascoded/gify'
-const TAGLINE = 'Static, browser-only video → GIF converter (and audio extractor). Your video never leaves your device.'
+const TAGLINE = 'Static, browser-only video → GIF converter (and audio extractor). Your videos never leave your device.'
 
 const SIZES: Option<number>[] = [
   ...[240, 320, 480, 640, 800].map(v => ({ value: v, label: v })),
@@ -70,10 +71,33 @@ const aspectRatio = (a: Aspect): number | null => {
 type Meta = { duration: number, width: number, height: number }
 type Result = EncodeResult & { url: string, name: string }
 type AudioOut = AudioResult & { url: string, name: string, duration: number, speed: number }
+type Out = Result | AudioOut
 type Job = { cancel: () => void }
-type Progress = { label: string, frac: number }
+/** A running batch: overall progress, and the item being worked on. */
+type Progress = { label: string, frac: number, id: number, itemFrac: number }
+
+/** A video in the queue, with its own edits and outputs. */
+type Item = {
+  id: number
+  file: File
+  /** Undefined while probing; null if the probe failed. */
+  info?: MediaInfo | null
+  /** null: the whole video. */
+  trim: [number, number] | null
+  crop: Crop
+  aspect: Aspect
+  gif?: Result
+  audio?: AudioOut
+  /** The last batch's error for this video. */
+  error?: string
+}
 
 const isVideo = (f: File) => f.type.startsWith('video/') || /\.(mov|mp4|m4v|webm|mkv)$/i.test(f.name)
+const stem = (f: File) => f.name.replace(/\.[^.]+$/, '') || 'video'
+const revoke = (it: Item) => [it.gif, it.audio].forEach(o => { if (o) URL.revokeObjectURL(o.url) })
+const outOf = (it: Item, mode: Mode): Out | undefined => mode === 'gif' ? it.gif : it.audio
+const fileOf = (o: Out) => new File([o.blob], o.name, { type: o.blob.type })
+let nextId = 1
 
 function GitHubIcon() {
   return (
@@ -85,68 +109,113 @@ function GitHubIcon() {
 
 export default function App() {
   const [settings, update] = useSettings()
-  const [file, setFile] = useState<File | null>(null)
+  const [items, setItems] = useState<Item[]>([])
+  const [curId, setCurId] = useState<number | null>(null)
   const [src, setSrc] = useState<string | null>(null)
   const [meta, setMeta] = useState<Meta | null>(null)
-  const [[start, end], setTrimState] = useState<[number, number]>([0, 0])
-  const [crop, setCrop] = useState<Crop>(FULL)
-  const [aspect, setAspect] = useState<Aspect>('free')
   // The <video> exists whenever `meta` is set; effects key off `meta`, handlers read the ref.
   const videoRef = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
   const [mode, setMode] = useState<Mode>('gif')
   const [progress, setProgress] = useState<Progress | null>(null)
-  const [result, setResult] = useState<Result | null>(null)
-  const [audio, setAudio] = useState<AudioOut | null>(null)
-  const [probe, setProbe] = useState<{ file: File, info: AudioInfo | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const job = useRef<Job | null>(null)
   const picker = useRef<HTMLInputElement>(null)
+  /** Whether the picker's next files join the queue (vs. replacing it). */
+  const appending = useRef(false)
   const resultRef = useRef<HTMLElement>(null)
+  /** Probes in flight or done, by item id. */
+  const probes = useRef(new Map<number, Promise<MediaInfo | null>>())
 
-  const setTrim = useCallback((s: number, e: number) => setTrimState([s, e]), [])
+  const item = items.find(it => it.id === curId) ?? null
+  const file = item?.file ?? null
+  // The current video's edits live on its item; `meta` is the loaded <video>'s.
+  const [start, end] = item?.trim ?? [0, meta?.duration ?? 0]
+  const crop = item?.crop ?? FULL
+  const aspect = item?.aspect ?? 'free'
+  const patch = useCallback((id: number | null, f: (it: Item) => Partial<Item>) => {
+    setItems(its => its.map(it => it.id === id ? { ...it, ...f(it) } : it))
+  }, [])
+  const setTrim = useCallback((s: number, e: number) => patch(curId, () => ({ trim: [s, e] })), [patch, curId])
+  const setCrop = useCallback((c: Crop) => patch(curId, () => ({ crop: c })), [patch, curId])
+  const setAspect = useCallback((a: Aspect) => patch(curId, () => ({ aspect: a })), [patch, curId])
 
-  const load = useCallback((f: File) => {
-    job.current?.cancel()
-    setFile(f)
-    setSrc(URL.createObjectURL(f))
+  const select = useCallback((it: Item) => {
+    setCurId(it.id)
+    setSrc(URL.createObjectURL(it.file))
     setMeta(null)
-    setCrop(FULL)
-    setAspect('free')
-    setResult(null)
-    setAudio(null)
     setError(null)
   }, [])
 
+  /** Open videos: replacing the queue, or joining it. */
+  const load = useCallback((files: File[], append = false) => {
+    const added: Item[] = files.map(file => ({ id: nextId++, file, trim: null, crop: FULL, aspect: 'free' }))
+    if (!added.length) return
+    if (append) {
+      setItems(its => [...its, ...added])
+      if (curId === null) select(added[0])
+      return
+    }
+    job.current?.cancel()
+    setItems(its => {
+      its.forEach(revoke)
+      return added
+    })
+    probes.current.clear()
+    select(added[0])
+  }, [curId, select])
+
+  const remove = useCallback((id: number) => {
+    const i = items.findIndex(it => it.id === id)
+    if (i < 0) return
+    if (progress?.id === id) job.current?.cancel()
+    revoke(items[i])
+    probes.current.delete(id)
+    const rest = items.filter(it => it.id !== id)
+    setItems(rest)
+    if (id === curId) {
+      const next = rest[Math.min(i, rest.length - 1)]
+      if (next) select(next)
+      else {
+        setCurId(null)
+        setSrc(null)
+        setMeta(null)
+      }
+    }
+  }, [items, curId, progress, select])
+
   // Videos arriving via the share target or an OS "Open with".
   useEffect(() => {
-    takeSharedFile()
-      .then(f => { if (f) load(f) })
+    takeSharedFiles()
+      .then(fs => load(fs))
       .catch((e: Error) => setError(`Couldn't open the shared video: ${e.message}`))
-    onLaunchFile(load)
-  }, [load])
+    onLaunchFiles(fs => load(fs))
+  // Once, on startup.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
-  // Revoke object URLs once they're replaced.
+  // Revoke the preview's object URL once it's replaced.
   useEffect(() => () => { if (src) URL.revokeObjectURL(src) }, [src])
-  useEffect(() => () => { if (result) URL.revokeObjectURL(result.url) }, [result])
-  useEffect(() => () => { if (audio) URL.revokeObjectURL(audio.url) }, [audio])
 
-  // Probe the audio track up front, so Audio mode can say what it'll do (or that there's nothing to extract).
-  useEffect(() => {
-    if (!file) return
-    let live = true
-    probeAudio(file)
-      .then(info => { if (live) setProbe({ file, info }) })
-      .catch(() => { if (live) setProbe({ file, info: null }) })
-    return () => { live = false }
-  }, [file])
+  // Probe each video up front (duration; audio track, so Audio mode can say what it'll do, or that there's nothing
+  // to extract).
+  const probe = useCallback((it: Item) => {
+    let p = probes.current.get(it.id)
+    if (!p) {
+      p = probeMedia(it.file).catch(() => null)
+      probes.current.set(it.id, p)
+      void p.then(info => patch(it.id, () => ({ info })))
+    }
+    return p
+  }, [patch])
+  useEffect(() => { items.forEach(probe) }, [items, probe])
   // `undefined` while probing.
-  const audioInfo = probe?.file === file ? probe.info : undefined
+  const audioInfo = item?.info === undefined ? undefined : item.info?.audio ?? null
 
-  // Drop or paste a video anywhere on the page.
+  // Drop or paste videos anywhere on the page.
   useEffect(() => {
-    const fileOf = (list?: FileList | null) => [...(list ?? [])].find(isVideo)
+    const filesOf = (list?: FileList | null) => [...(list ?? [])].filter(isVideo)
     const over = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes('Files')) return
       e.preventDefault()
@@ -156,14 +225,13 @@ export default function App() {
     const drop = (e: DragEvent) => {
       e.preventDefault()
       setDragging(false)
-      const f = fileOf(e.dataTransfer?.files)
-      if (f) load(f)
+      load(filesOf(e.dataTransfer?.files))
     }
     const paste = (e: ClipboardEvent) => {
-      const f = fileOf(e.clipboardData?.files)
-      if (f) {
+      const fs = filesOf(e.clipboardData?.files)
+      if (fs.length) {
         e.preventDefault()
-        load(f)
+        load(fs)
       }
     }
     window.addEventListener('dragover', over)
@@ -206,19 +274,15 @@ export default function App() {
   const onLoadedMetadata = () => {
     const video = videoRef.current
     if (!video) return
-    const m = { duration: video.duration, width: video.videoWidth, height: video.videoHeight }
-    setMeta(m)
-    setTrimState([0, m.duration])
+    setMeta({ duration: video.duration, width: video.videoWidth, height: video.videoHeight })
   }
 
   // Enough thumbnails to tile the trim bar (48px tall, at most ~720px wide) at the video's aspect ratio.
   const thumbCount = meta ? Math.max(4, Math.min(24, Math.round(Math.min(window.innerWidth, 720) / (48 * meta.width / meta.height)))) : 0
   const thumbs = useFilmstrip(file, thumbCount)
 
-  const ratio = useMemo(() => {
-    const ar = aspectRatio(aspect)
-    return ar && meta ? ar / (meta.width / meta.height) : null
-  }, [aspect, meta])
+  const ar = aspectRatio(aspect)
+  const ratio = ar && meta ? ar / (meta.width / meta.height) : null
 
   const pickAspect = (a: Aspect) => {
     setAspect(a)
@@ -227,58 +291,80 @@ export default function App() {
   }
 
   // What the current settings will produce.
-  const plan = useMemo(() => {
+  const plan = (() => {
     if (!meta) return null
     const c = cropPx(crop, meta.width, meta.height)
     const dims = outputSize(c.width, c.height, settings.size)
     const n = sampleTimes(start, end, settings.fps, settings.speed).length
     const frames = frameOrder(n, settings.direction).length
     return { ...dims, frames, duration: frames / settings.fps }
-  }, [meta, crop, settings, start, end])
+  })()
 
-  const make = useCallback(() => {
-    if (!file || !meta || job.current) return
+  // Videos a batch in this mode would process: all of them, less (for audio) those known to have no audio track.
+  const targets = useMemo(
+    () => mode === 'gif' ? items : items.filter(it => it.info === undefined || it.info?.audio),
+    [items, mode],
+  )
+
+  /**
+   * Make GIFs / extract audio from every video in the queue, one at a time, with the current settings and each
+   * video's own trim (and crop). The current video's result scrolls into view.
+   */
+  const run = useCallback(async () => {
+    if (job.current || !targets.length) return
     setError(null)
-    const j = encodeGif(file, { start, end, crop, ...settings }, (phase, done, total) => setProgress({
-      label: `${phase === 'decode' ? 'Decoding' : 'Encoding'} ${done}/${total}`,
-      frac: total ? done / total : 0,
-    }))
-    job.current = j
-    setProgress({ label: 'Decoding', frac: 0 })
-    const name = `${file.name.replace(/\.[^.]+$/, '') || 'video'}.gif`
-    j.result
-      .then(r => {
-        setResult({ ...r, url: URL.createObjectURL(r.blob), name })
-        requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
-      })
-      .catch((e: Error) => { if (e.name !== 'AbortError') setError(e.message) })
-      .finally(() => {
-        if (job.current === j) job.current = null
-        setProgress(null)
-      })
-  }, [file, meta, start, end, crop, settings])
+    const ctl = { canceled: false, cancel: () => {} }
+    job.current = { cancel: () => { ctl.canceled = true; ctl.cancel() } }
+    const n = targets.length
+    const mine = job.current
+    try {
+      for (const [i, it] of targets.entries()) {
+        if (ctl.canceled) break
+        const prefix = n > 1 ? `${i + 1}/${n} · ` : ''
+        const report = (label: string, frac: number) => setProgress({ label: prefix + label, frac: (i + frac) / n, id: it.id, itemFrac: frac })
+        report(mode === 'gif' ? 'Decoding' : 'Extracting', 0)
+        try {
+          const info = it.info ?? await probe(it)
+          const duration = (it.id === curId ? meta?.duration : undefined) ?? info?.duration
+          if (!duration) throw new Error("Couldn't read this video")
+          const [s, e] = it.trim ?? [0, duration]
+          if (mode === 'gif') {
+            const j = encodeGif(it.file, { start: s, end: e, crop: it.crop, ...settings }, (phase, done, total) =>
+              report(`${phase === 'decode' ? 'Decoding' : 'Encoding'} ${done}/${total}`, total ? (phase === 'decode' ? 0 : 0.5) + done / total / 2 : 0))
+            ctl.cancel = j.cancel
+            const r = await j.result
+            const gif = { ...r, url: URL.createObjectURL(r.blob), name: `${stem(it.file)}.gif` }
+            patch(it.id, old => {
+              if (old.gif) URL.revokeObjectURL(old.gif.url)
+              return { gif, error: undefined }
+            })
+          } else {
+            if (!info?.audio) throw new Error('This video has no audio track')
+            const { audioFormat: format, audioSpeed: speed } = settings
+            const j = extractAudio(it.file, { start: s, end: e, format, speed }, info.audio, frac => report(`Extracting ${Math.round(frac * 100)}%`, frac))
+            ctl.cancel = j.cancel
+            const r = await j.result
+            const audio = { ...r, url: URL.createObjectURL(r.blob), name: `${stem(it.file)}${speed === 1 ? '' : `-${speed}x`}.${format}`, duration: (e - s) / speed, speed }
+            patch(it.id, old => {
+              if (old.audio) URL.revokeObjectURL(old.audio.url)
+              return { audio, error: undefined }
+            })
+          }
+          if (it.id === curId) requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+        } catch (e) {
+          const { name, message } = e as Error
+          if (name === 'AbortError' || ctl.canceled) break
+          if (n === 1) setError(message)
+          patch(it.id, () => ({ error: message }))
+        }
+      }
+    } finally {
+      if (job.current === mine) job.current = null
+      setProgress(null)
+    }
+  }, [targets, mode, curId, meta, settings, probe, patch])
 
-  const extract = useCallback(() => {
-    if (!file || !meta || !audioInfo || job.current) return
-    setError(null)
-    const { audioFormat: format, audioSpeed: speed } = settings
-    const j = extractAudio(file, { start, end, format, speed }, audioInfo, frac => setProgress({ label: `Extracting ${Math.round(frac * 100)}%`, frac }))
-    job.current = j
-    setProgress({ label: 'Extracting', frac: 0 })
-    const name = `${file.name.replace(/\.[^.]+$/, '') || 'video'}${speed === 1 ? '' : `-${speed}x`}.${format}`
-    j.result
-      .then(r => {
-        setAudio({ ...r, url: URL.createObjectURL(r.blob), name, duration: (end - start) / speed, speed })
-        requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
-      })
-      .catch((e: Error) => { if (e.name !== 'AbortError') setError(e.message) })
-      .finally(() => {
-        if (job.current === j) job.current = null
-        setProgress(null)
-      })
-  }, [file, meta, audioInfo, start, end, settings])
-
-  const go = mode === 'gif' ? make : extract
+  const go = run
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current
@@ -296,12 +382,12 @@ export default function App() {
 
   const setIn = useCallback(() => {
     const t = videoRef.current?.currentTime
-    if (t !== undefined) setTrimState(([, e]) => [Math.min(t, e - 0.1), e])
-  }, [])
+    if (t !== undefined) setTrim(Math.min(t, end - 0.1), end)
+  }, [setTrim, end])
   const setOut = useCallback(() => {
     const t = videoRef.current?.currentTime
-    if (t !== undefined) setTrimState(([s]) => [s, Math.max(t, s + 0.1)])
-  }, [])
+    if (t !== undefined) setTrim(start, Math.max(t, start + 0.1))
+  }, [setTrim, start])
 
   // Keyboard: space play/pause, [ ] set in/out at the playhead, , . step a frame, Enter make GIF / extract audio.
   useEffect(() => {
@@ -322,29 +408,61 @@ export default function App() {
     return () => window.removeEventListener('keydown', key)
   }, [togglePlay, setIn, setOut, step, go, meta])
 
-  // The result for the current mode, as a shareable file.
-  const out = mode === 'gif' ? result : audio
-  const outFile = useMemo(() => out && new File([out.blob], out.name, { type: out.blob.type }), [out])
-  const canShare = useMemo(() => !!outFile && !!navigator.canShare?.({ files: [outFile] }), [outFile])
-  const share = async () => {
-    if (!outFile) return
+  // Results for the current mode: the current video's, and all of them (for Share all / Download all).
+  const result = item?.gif
+  const audio = item?.audio
+  const out = item ? outOf(item, mode) : undefined
+  const outs = items.map(it => outOf(it, mode)).filter(o => o !== undefined)
+  const outFiles = outs.map(fileOf)
+  const outFile = out && fileOf(out)
+  const canShare = (files: File[]) => files.length > 0 && !!navigator.canShare?.({ files })
+  const share = async (files: File[]) => {
     try {
-      await navigator.share({ files: [outFile] })
+      await navigator.share({ files })
     } catch (e) {
       const { name, message } = e as Error
-      if (name === 'NotAllowedError') setError(`This browser won't share this file (${message}): use Download instead`)
+      if (name === 'NotAllowedError') setError(`This browser won't share ${files.length > 1 ? 'these files' : 'this file'} (${message}): use Download instead`)
       else if (name !== 'AbortError') setError(message)
     }
   }
-  const actions = out && (
+  const downloadAll = async () => {
+    for (const o of outs) {
+      Object.assign(document.createElement('a'), { href: o.url, download: o.name }).click()
+      // Browsers drop rapid-fire downloads.
+      await new Promise(r => setTimeout(r, 250))
+    }
+  }
+  const actions = out && outFile && (
     <div className="result-actions">
-      {canShare && <button type="button" className="primary" onClick={share}>Share</button>}
+      {canShare([outFile]) && <button type="button" className="primary" onClick={() => share([outFile])}>Share</button>}
       <a className="button" href={out.url} download={out.name}>Download</a>
     </div>
   )
+  const rows: Row[] = items.map(it => {
+    const o = outOf(it, mode)
+    const dims = it.id === curId && meta ? `${meta.width}×${meta.height}` : null
+    const duration = (it.id === curId ? meta?.duration : undefined) ?? it.info?.duration
+    return {
+      id: it.id,
+      name: it.file.name,
+      detail: [fmtBytes(it.file.size), duration === undefined ? null : fmtTime(duration), dims].filter(Boolean).join(' · '),
+      status: progress?.id === it.id ? `${Math.round(progress.itemFrac * 100)}%`
+        : o ? `✓ ${fmtBytes(o.blob.size)}`
+          : mode === 'audio' && it.info && !it.info.audio ? 'no audio' : undefined,
+      error: it.error,
+    }
+  })
+  const addVideos = () => {
+    appending.current = true
+    picker.current?.click()
+  }
+  const pick = () => {
+    appending.current = false
+    picker.current?.click()
+  }
 
   // Source audio → what the file will be: how it's made, its duration and (estimated) size.
-  const audioPlan = useMemo(() => {
+  const audioPlan = (() => {
     if (audioInfo === undefined) return 'Checking audio…'
     if (audioInfo === null) return 'This video has no audio track'
     const { codec, channels, sampleRate, bitrate } = audioInfo
@@ -355,7 +473,7 @@ export default function App() {
     const size = estimateSize(audioInfo, { start, end, format, speed })
     const out = [how, speed === 1 ? null : `${speed}×`, fmtTime((end - start) / speed), size === null ? null : `~${fmtBytes(size)}`]
     return `${source.filter(Boolean).join(' · ')} → ${out.filter(Boolean).join(' · ')}`
-  }, [audioInfo, start, end, settings])
+  })()
 
   return (
     <div className={`app${dragging ? ' dragging' : ''}`}>
@@ -368,8 +486,8 @@ export default function App() {
           <a className="gh" href={REPO} target="_blank" rel="noopener noreferrer" aria-label="Source on GitHub"><GitHubIcon /></a>
         </div>
         {file && (
-          <button type="button" className="change" onClick={() => picker.current?.click()} title={file.name}>
-            Change video
+          <button type="button" className="change" onClick={pick}>
+            {items.length > 1 ? 'Change videos' : 'Change video'}
           </button>
         )}
       </header>
@@ -378,18 +496,18 @@ export default function App() {
         ref={picker}
         type="file"
         accept="video/*,.mov,.mp4,.m4v,.webm,.mkv"
+        multiple
         hidden
         onChange={e => {
-          const f = e.target.files?.[0]
-          if (f) load(f)
+          load([...e.target.files ?? []], appending.current)
           e.target.value = ''
         }}
       />
 
       {!src ? (
-        <button type="button" className="dropzone" onClick={() => picker.current?.click()}>
-          <span className="big">Choose a video</span>
-          <span className="hint">or drop / paste one anywhere</span>
+        <button type="button" className="dropzone" onClick={pick}>
+          <span className="big">Choose videos</span>
+          <span className="hint">or drop / paste them anywhere</span>
         </button>
       ) : (
         <main>
@@ -429,10 +547,27 @@ export default function App() {
 
           {meta && (
             <section className="controls">
-              {file && (
+              {items.length > 1 ? (
+                <Queue
+                  rows={rows}
+                  current={curId}
+                  select={id => { const it = items.find(i => i.id === id); if (it && id !== curId) select(it) }}
+                  remove={remove}
+                  add={addVideos}
+                  footer={outs.length > 1 && (
+                    <>
+                      {canShare(outFiles) && <button type="button" onClick={() => share(outFiles)}>Share all ({outs.length})</button>}
+                      <button type="button" onClick={downloadAll}>Download all ({outs.length})</button>
+                    </>
+                  )}
+                />
+              ) : file && (
                 <div className="input-info">
                   <Tooltip label={file.name}><span className="name">{file.name}</span></Tooltip>
                   <span>{fmtBytes(file.size)} · {meta.width}×{meta.height} · {fmtTime(meta.duration)}</span>
+                  <Tooltip label="Add more videos, to convert together">
+                    <button type="button" className="add" onClick={addVideos} aria-label="Add videos">+</button>
+                  </Tooltip>
                 </div>
               )}
               <Segmented label="Make" value={mode} options={MODES} onChange={setMode} />
@@ -480,9 +615,13 @@ export default function App() {
                   <button type="button" onClick={() => job.current?.cancel()}>Cancel</button>
                 </div>
               ) : mode === 'gif' ? (
-                <button type="button" className="make" onClick={make}>Make GIF</button>
+                <button type="button" className="make" onClick={run}>
+                  {items.length > 1 ? `Make ${items.length} GIFs` : 'Make GIF'}
+                </button>
               ) : (
-                <button type="button" className="make" onClick={extract} disabled={!audioInfo}>Extract audio</button>
+                <button type="button" className="make" onClick={run} disabled={items.length > 1 ? !targets.length : !audioInfo}>
+                  {items.length > 1 ? `Extract audio from ${targets.length} video${targets.length === 1 ? '' : 's'}` : 'Extract audio'}
+                </button>
               )}
 
               {error && <div className="error">{error}</div>}
