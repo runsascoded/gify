@@ -10,7 +10,9 @@
     "lint": "eslint .",
     "preview": "vite preview --port 3482",
     "clean": "rm -rf node_modules/.vite dist",
-    "test": "playwright test"
+    "test": "playwright test",
+    "deploy": "git push r main",
+    "deploy:dev": "git push r HEAD:dev"
   },
   "dependencies": {
     "@floating-ui/react": "^0.27.20",
