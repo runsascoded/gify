@@ -3,7 +3,7 @@ import CropBox from './components/CropBox'
 import Segmented, { type Option } from './components/Segmented'
 import Tooltip from './components/Tooltip'
 import TrimBar from './components/TrimBar'
-import { copies, extractAudio, probeAudio, type AudioFormat, type AudioInfo, type AudioResult } from './lib/audio'
+import { copies, encodeBitrate, estimateSize, extractAudio, probeAudio, type AudioFormat, type AudioInfo, type AudioResult } from './lib/audio'
 import type { Dither } from './lib/dither'
 import { encodeGif, type EncodeResult } from './lib/encode'
 import { fmtBytes, fmtTime } from './lib/format'
@@ -47,6 +47,8 @@ const MODES: Option<Mode>[] = [
   { value: 'gif', label: 'GIF' },
   { value: 'audio', label: 'Audio', tip: "Extract the trimmed range's audio track" },
 ]
+// Listening and file speeds (pitch kept either way).
+const AUDIO_SPEEDS: Option<number>[] = [0.5, 0.75, 1, 1.25, 1.5, 2].map(v => ({ value: v, label: `${v}×` }))
 const AUDIO_FORMATS: Option<AudioFormat>[] = [
   { value: 'm4a', label: 'M4A', tip: 'AAC audio in an MP4 container. Phone videos are already AAC, so their audio is copied as-is: no quality loss, small, and plays everywhere.' },
   { value: 'wav', label: 'WAV', tip: 'Uncompressed 16-bit PCM: about 10× larger, but every editor and player takes it.' },
@@ -67,7 +69,7 @@ const aspectRatio = (a: Aspect): number | null => {
 
 type Meta = { duration: number, width: number, height: number }
 type Result = EncodeResult & { url: string, name: string }
-type AudioOut = AudioResult & { url: string, name: string, duration: number }
+type AudioOut = AudioResult & { url: string, name: string, duration: number, speed: number }
 type Job = { cancel: () => void }
 type Progress = { label: string, frac: number }
 
@@ -176,11 +178,13 @@ export default function App() {
     }
   }, [load])
 
-  // Preview playback: loop within the trim range, at the output speed (GIF) or with sound at 1× (audio).
+  // Preview playback: loop within the trim range, muted at the output speed (GIF), or with sound at the listening
+  // speed (audio). Either way, pitch is kept.
   useEffect(() => {
     const video = videoRef.current
     if (!video || !meta) return
-    video.playbackRate = mode === 'audio' ? 1 : settings.speed
+    video.playbackRate = mode === 'audio' ? settings.listenSpeed : settings.speed
+    video.preservesPitch = true
     video.muted = mode !== 'audio'
     let raf = 0
     const tick = () => {
@@ -197,7 +201,7 @@ export default function App() {
       cancelAnimationFrame(raf)
       video.removeEventListener('ended', onEnded)
     }
-  }, [meta, start, end, settings.speed, mode])
+  }, [meta, start, end, settings.speed, settings.listenSpeed, mode])
 
   const onLoadedMetadata = () => {
     const video = videoRef.current
@@ -257,14 +261,14 @@ export default function App() {
   const extract = useCallback(() => {
     if (!file || !meta || !audioInfo || job.current) return
     setError(null)
-    const format = settings.audioFormat
-    const j = extractAudio(file, { start, end, format }, frac => setProgress({ label: `Extracting ${Math.round(frac * 100)}%`, frac }))
+    const { audioFormat: format, audioSpeed: speed } = settings
+    const j = extractAudio(file, { start, end, format, speed }, audioInfo, frac => setProgress({ label: `Extracting ${Math.round(frac * 100)}%`, frac }))
     job.current = j
     setProgress({ label: 'Extracting', frac: 0 })
-    const name = `${file.name.replace(/\.[^.]+$/, '') || 'video'}.${format}`
+    const name = `${file.name.replace(/\.[^.]+$/, '') || 'video'}${speed === 1 ? '' : `-${speed}x`}.${format}`
     j.result
       .then(r => {
-        setAudio({ ...r, url: URL.createObjectURL(r.blob), name, duration: end - start })
+        setAudio({ ...r, url: URL.createObjectURL(r.blob), name, duration: (end - start) / speed, speed })
         requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
       })
       .catch((e: Error) => { if (e.name !== 'AbortError') setError(e.message) })
@@ -272,7 +276,7 @@ export default function App() {
         if (job.current === j) job.current = null
         setProgress(null)
       })
-  }, [file, meta, audioInfo, start, end, settings.audioFormat])
+  }, [file, meta, audioInfo, start, end, settings])
 
   const go = mode === 'gif' ? make : extract
 
@@ -339,16 +343,19 @@ export default function App() {
     </div>
   )
 
+  // Source audio → what the file will be: how it's made, its duration and (estimated) size.
   const audioPlan = useMemo(() => {
     if (audioInfo === undefined) return 'Checking audio…'
     if (audioInfo === null) return 'This video has no audio track'
-    const { codec, channels, sampleRate } = audioInfo
-    const dur = end - start
-    const how = settings.audioFormat === 'wav'
-      ? `16-bit PCM, ~${fmtBytes(channels * sampleRate * 2 * dur)}`
-      : copies('m4a', codec) ? 'copied as-is' : 're-encoded to AAC'
-    return `${codecName(codec)} · ${channelsName(channels)} · ${sampleRate / 1000} kHz · ${fmtTime(dur)} → ${how}`
-  }, [audioInfo, start, end, settings.audioFormat])
+    const { codec, channels, sampleRate, bitrate } = audioInfo
+    const { audioFormat: format, audioSpeed: speed } = settings
+    const kbps = (b: number) => `${Math.round(b / 1000)} kb/s`
+    const source = [codecName(codec), bitrate && codec !== null && !codec.startsWith('pcm') ? kbps(bitrate) : null, channelsName(channels), `${sampleRate / 1000} kHz`]
+    const how = format === 'wav' ? '16-bit PCM' : copies(format, codec, speed) ? 'copied as-is' : `AAC ${kbps(encodeBitrate(audioInfo))}`
+    const size = estimateSize(audioInfo, { start, end, format, speed })
+    const out = [how, speed === 1 ? null : `${speed}×`, fmtTime((end - start) / speed), size === null ? null : `~${fmtBytes(size)}`]
+    return `${source.filter(Boolean).join(' · ')} → ${out.filter(Boolean).join(' · ')}`
+  }, [audioInfo, start, end, settings])
 
   return (
     <div className={`app${dragging ? ' dragging' : ''}`}>
@@ -422,6 +429,12 @@ export default function App() {
 
           {meta && (
             <section className="controls">
+              {file && (
+                <div className="input-info">
+                  <Tooltip label={file.name}><span className="name">{file.name}</span></Tooltip>
+                  <span>{fmtBytes(file.size)} · {meta.width}×{meta.height} · {fmtTime(meta.duration)}</span>
+                </div>
+              )}
               <Segmented label="Make" value={mode} options={MODES} onChange={setMode} />
               {mode === 'gif' ? (
                 <>
@@ -453,6 +466,8 @@ export default function App() {
                 </>
               ) : (
                 <>
+                  <Segmented label="Listen" value={settings.listenSpeed} options={AUDIO_SPEEDS} onChange={listenSpeed => update({ listenSpeed })} />
+                  <Segmented label="Speed" value={settings.audioSpeed} options={AUDIO_SPEEDS} onChange={audioSpeed => update({ audioSpeed })} />
                   <Segmented label="Format" value={settings.audioFormat} options={AUDIO_FORMATS} onChange={audioFormat => update({ audioFormat })} />
                   <div className="plan">{audioPlan}</div>
                 </>
@@ -488,7 +503,7 @@ export default function App() {
                   <audio controls src={audio.url} />
                   <div className="result-meta">
                     <strong>{fmtBytes(audio.blob.size)}</strong>
-                    {' · '}{audio.format.toUpperCase()} · {fmtTime(audio.duration)} · {audio.copied ? 'copied as-is' : 're-encoded'}
+                    {' · '}{audio.format.toUpperCase()}{audio.speed === 1 ? '' : ` · ${audio.speed}×`} · {fmtTime(audio.duration)} · {audio.copied ? 'copied as-is' : 're-encoded'}
                     <span className="elapsed"> · in {(audio.elapsed / 1000).toFixed(1)}s</span>
                   </div>
                   {actions}

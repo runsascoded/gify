@@ -11,7 +11,7 @@ export default function Segmented<T extends string | number | boolean>({ label, 
   onChange: (v: T) => void
 }) {
   const group = (
-    <div className="segmented" role="radiogroup">
+    <div className="segmented" role="radiogroup" aria-label={typeof label === 'string' ? label : undefined}>
       {options.map(o => {
         const btn = (
           <button

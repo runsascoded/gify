@@ -15,6 +15,10 @@ export type Settings = {
   loop: boolean
   direction: Direction
   audioFormat: AudioFormat
+  /** Audio mode: preview playback speed (pitch kept). Doesn't affect the file. */
+  listenSpeed: number
+  /** Audio mode: the file's tempo (pitch kept). */
+  audioSpeed: number
 }
 
 export const DEFAULTS: Settings = {
@@ -27,6 +31,8 @@ export const DEFAULTS: Settings = {
   loop: true,
   direction: 'forward',
   audioFormat: 'm4a',
+  listenSpeed: 1,
+  audioSpeed: 1,
 }
 
 const KEY = 'gify:settings'

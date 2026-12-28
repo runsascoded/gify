@@ -286,6 +286,21 @@
     font-size: 0.85rem
     font-family: var(--mono)
 
+  .input-info
+    display: flex
+    gap: 0.75rem
+    justify-content: space-between
+    color: var(--fg-mute)
+    font-size: 0.85rem
+    font-family: var(--mono)
+    .name
+      overflow: hidden
+      text-overflow: ellipsis
+      white-space: nowrap
+      min-width: 0
+    span:last-child
+      flex-shrink: 0
+
   .make
     font-size: 1.1rem
     font-weight: 600

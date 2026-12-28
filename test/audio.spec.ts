@@ -32,12 +32,15 @@ function rms(path: string): number[] {
   return [...stderr.matchAll(/RMS level dB: (-?[\d.]+)/g)].map(m => Number(Number(m[1]).toFixed(1)))
 }
 
-/** Load a clip, switch to Audio, optionally trim (seconds) and pick a format, extract, and save the download. */
-async function extract(page: Page, name: string, clip: string, opts: { format?: 'M4A' | 'WAV', trim?: [number, number] } = {}) {
+type Opts = { format?: 'M4A' | 'WAV', speed?: number, trim?: [number, number] }
+
+/** Load a clip, switch to Audio, and apply `opts` (trim in seconds). */
+async function setup(page: Page, clip: string, opts: Opts = {}) {
   await page.goto('/')
   await page.locator('input[type=file]').setInputFiles(`${FIXTURES}/${clip}`)
   await page.getByRole('radio', { name: 'Audio', exact: true }).click()
   if (opts.format) await page.getByRole('radio', { name: opts.format, exact: true }).click()
+  if (opts.speed) await page.getByRole('radiogroup', { name: 'Speed' }).getByRole('radio', { name: `${opts.speed}×` }).click()
   if (opts.trim) {
     for (const [t, key] of [[opts.trim[0], '['], [opts.trim[1], ']']] as const) {
       await page.evaluate(t => {
@@ -48,6 +51,11 @@ async function extract(page: Page, name: string, clip: string, opts: { format?: 
       await page.keyboard.press(key)
     }
   }
+}
+
+/** `setup`, extract, and save the download. */
+async function extract(page: Page, name: string, clip: string, opts: Opts = {}) {
+  await setup(page, clip, opts)
   const button = page.getByRole('button', { name: 'Extract audio' })
   await expect(button).toBeEnabled()
   const download = page.waitForEvent('download')
@@ -58,6 +66,20 @@ async function extract(page: Page, name: string, clip: string, opts: { format?: 
   const path = `${OUT}/${name}-${d.suggestedFilename()}`
   await d.saveAs(path)
   return { path, filename: d.suggestedFilename(), meta: await page.locator('.result-meta').innerText() }
+}
+
+/** Per-channel frequency (Hz, rounded) of a file's decoded audio, from upward zero crossings, skipping 0.1s at either end. */
+function frequencies(path: string): number[] {
+  const { stdout } = spawnSync('ffmpeg', ['-v', 'error', '-i', path, '-map', '0:a:0', '-f', 'f32le', '-ac', '2', '-ar', '48000', '-'], { maxBuffer: 2 ** 28 })
+  const all = new Float32Array(stdout.buffer, stdout.byteOffset, stdout.byteLength / 4)
+  return [0, 1].map(c => {
+    const x = all.filter((_, i) => i % 2 === c)
+    const crossings: number[] = []
+    for (let i = 4800; i < x.length - 4800; i++) {
+      if (x[i - 1] < 0 && x[i] >= 0) crossings.push(i - 1 + x[i - 1] / (x[i - 1] - x[i]))
+    }
+    return Math.round((crossings.length - 1) * 48000 / (crossings[crossings.length - 1] - crossings[0]))
+  })
 }
 
 const SRC = `${FIXTURES}/h264-aac.mp4`
@@ -94,4 +116,33 @@ test('video without audio', async ({ page }) => {
   await page.getByRole('radio', { name: 'Audio', exact: true }).click()
   await expect(page.locator('.plan')).toHaveText('This video has no audio track')
   await expect(page.getByRole('button', { name: 'Extract audio' })).toBeDisabled()
+})
+
+test('plan: source, output and estimated size', async ({ page }) => {
+  await setup(page, 'h264-aac.mp4')
+  await expect(page.locator('.input-info')).toHaveText(/^h264-aac\.mp4[\d.]+ KB · 640×360 · 0:04\.00$/)
+  const plan = page.locator('.plan')
+  await expect(plan).toHaveText('AAC · 129 kb/s · stereo · 48 kHz → copied as-is · 0:04.00 · ~63 KB')
+  await page.getByRole('radiogroup', { name: 'Speed' }).getByRole('radio', { name: '2×' }).click()
+  await expect(plan).toHaveText('AAC · 129 kb/s · stereo · 48 kHz → AAC 128 kb/s · 2× · 0:02.00 · ~31 KB')
+  await page.getByRole('radio', { name: 'WAV', exact: true }).click()
+  await expect(plan).toHaveText('AAC · 129 kb/s · stereo · 48 kHz → 16-bit PCM · 2× · 0:02.00 · ~375 KB')
+})
+
+test('WAV at 2×: half the duration, same pitch and level', async ({ page }) => {
+  const { path, filename, meta } = await extract(page, 'wav2x', 'h264-aac.mp4', { format: 'WAV', speed: 2 })
+  expect(filename).toBe('h264-aac-2x.wav')
+  expect(meta.replace(/^[\d.]+ KB/, '<size>').replace(/in [\d.]+s$/, 'in <t>')).toBe('<size> · WAV · 2× · 0:02.00 · re-encoded · in <t>')
+  expect(probe(path)).toEqual({ codec: 'pcm_s16le', channels: 2, sampleRate: 48000, duration: '2.000' })
+  expect(rms(path)).toEqual([-21.1, -21.1])
+  expect(frequencies(path)).toEqual([440, 660])
+})
+
+test('M4A at 1.5× re-encodes', async ({ page }) => {
+  const { path, filename } = await extract(page, 'm4a1.5x', 'h264-aac.mp4', { speed: 1.5 })
+  expect(filename).toBe('h264-aac-1.5x.m4a')
+  // 128000 samples of audio, encoded as 128 AAC frames (131072 samples), less the encoder's 2112-sample priming
+  // (trimmed by an edit list): 128960 samples, ending in 960 of padding.
+  expect(probe(path)).toEqual({ codec: 'aac', channels: 2, sampleRate: 48000, duration: '2.687' })
+  expect(frequencies(path)).toEqual([440, 660])
 })
