@@ -42,7 +42,7 @@ async function open(file: File, opts: EncodeOptions) {
   }
   const W = await track.getDisplayWidth()
   const H = await track.getDisplayHeight()
-  const { keys, ease } = opts
+  const { keys } = opts
   // Keyframed crops move smoothly, so they stay fractional; a fixed crop snaps to whole pixels.
   const rect = (c: Crop): Rect => keys.length ? { left: c.x * W, top: c.y * H, width: c.w * W, height: c.h * H } : cropPx(c, W, H)
   // Sized for the widest view, which then isn't upscaled.
@@ -50,7 +50,7 @@ async function open(file: File, opts: EncodeOptions) {
   const { width, height } = outputSize(px.width, px.height, opts.size)
   const t0 = await track.getFirstTimestamp()
   const at = sampleTimes(opts.start, opts.end, opts.fps, opts.speed)
-  const frames = at.map(t => ({ time: t + t0, crop: rect(keys.length ? cropAt(keys, ease, t) : opts.crop) }))
+  const frames = at.map(t => ({ time: t + t0, crop: rect(keys.length ? cropAt(keys, t) : opts.crop) }))
   return { track, width, height, frames }
 }
 

@@ -1,6 +1,6 @@
 import type { Dither } from './dither'
 import type { Crop } from './geometry'
-import type { Ease, Key } from './keyframes'
+import type { Key } from './keyframes'
 import type { Direction } from './timing'
 
 export type EncodeOptions = {
@@ -9,9 +9,8 @@ export type EncodeOptions = {
   end: number
   /** The crop, unless there are keyframes. */
   crop: Crop
-  /** Keyframed crops (same aspect ratio), interpolated with `ease`; empty: `crop` throughout. */
+  /** Keyframed crops (same aspect ratio), each easing into the next; empty: `crop` throughout. */
   keys: Key[]
-  ease: Ease
   /** Max output long side in px; 0 = original. */
   size: number
   fps: number

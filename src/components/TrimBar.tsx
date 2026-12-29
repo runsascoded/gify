@@ -1,5 +1,6 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { fmtTime } from '../lib/format'
+import { segmentAt } from '../lib/keyframes'
 
 const { max, min } = Math
 
@@ -18,20 +19,36 @@ export default function TrimBar({ videoRef, duration, start, end, setTrim, strip
   strip: ReactNode
   /** Taller, for a spectrogram. */
   tall?: boolean
-  /** Keyframe times: shown as diamonds, which jump the playhead there. */
+  /**
+   * Keyframe times, in order: shown as diamonds, which jump the playhead there. With three or more, the stretch between
+   * two that the playhead is in (whose ease the Motion row sets) is tinted.
+   */
   marks?: number[]
 }) {
   const track = useRef<HTMLDivElement>(null)
   const playhead = useRef<HTMLDivElement>(null)
+  const segment = useRef<HTMLDivElement>(null)
+  // The latest marks, for the per-frame loop below.
+  const marksRef = useRef(marks)
+  useEffect(() => { marksRef.current = marks })
   const drag = useRef<{ kind: Drag, wasPlaying: boolean } | null>(null)
 
-  // The playhead follows the video every frame by mutating style directly, so playback doesn't re-render React.
+  // The playhead (and the tinted stretch) follow the video every frame by mutating style directly, so playback doesn't
+  // re-render React.
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
     let raf = 0
     const tick = () => {
-      if (playhead.current) playhead.current.style.left = `${(video.currentTime / duration) * 100}%`
+      const t = video.currentTime
+      if (playhead.current) playhead.current.style.left = `${(t / duration) * 100}%`
+      const seg = segment.current
+      if (seg) {
+        const marks = marksRef.current
+        const i = segmentAt(marks, t)
+        seg.style.left = `${(marks[i] / duration) * 100}%`
+        seg.style.width = `${((marks[i + 1] - marks[i]) / duration) * 100}%`
+      }
       raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
@@ -91,6 +108,7 @@ export default function TrimBar({ videoRef, duration, start, end, setTrim, strip
         <div className="shade" style={{ left: 0, width: pct(start) }} />
         <div className="shade" style={{ left: pct(end), right: 0 }} />
         <div className="sel" style={{ left: pct(start), width: pct(end - start) }} />
+        {marks.length > 2 && <div className="key-seg" ref={segment} />}
         <div className="playhead" ref={playhead} />
         {marks.map(t => (
           <button

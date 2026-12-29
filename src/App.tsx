@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import EasePicker from './components/EasePicker'
 import GooglePhotos from './components/GooglePhotos'
 import Install, { InstallPitch } from './components/Install'
 import KeyButton from './components/KeyButton'
@@ -15,7 +16,7 @@ import type { Dither } from './lib/dither'
 import { encodeGif, type EncodeOptions, type EncodeResult } from './lib/encode'
 import { fmtBytes, fmtTime } from './lib/format'
 import { centeredCrop, cropPx, FULL, outputSize, type Crop } from './lib/geometry'
-import { cropAt, keyAt, reshape, setKey, widest, type Ease, type Key } from './lib/keyframes'
+import { cropAt, keyAt, reshape, setKey, widest, type Key } from './lib/keyframes'
 import { useSettings, type Settings } from './lib/settings'
 import { frameOrder, sampleTimes, type Direction } from './lib/timing'
 import { onLaunchFiles, takeSharedFiles } from './lib/intake'
@@ -69,14 +70,6 @@ const CODECS: Partial<Record<string, string>> = { aac: 'AAC', opus: 'Opus', mp3:
 const codecName = (c: string | null) => !c ? 'Unknown codec' : c.startsWith('pcm') ? 'PCM' : CODECS[c] ?? c.toUpperCase()
 const channelsName = (n: number) => n === 1 ? 'mono' : n === 2 ? 'stereo' : `${n}ch`
 
-const EASES: Option<Ease>[] = [
-  { value: 'linear', label: 'Linear', tip: 'Constant speed between keyframes' },
-  { value: 'smooth', label: 'Smooth', tip: 'S-curve: eases out of each keyframe and into the next' },
-  { value: 'in', label: 'In', tip: 'Starts slow, ends fast' },
-  { value: 'out', label: 'Out', tip: 'Starts fast, ends slow' },
-  { value: 'hold', label: 'Hold', tip: "No motion: cuts to each keyframe's crop at its time" },
-]
-
 type Aspect = 'free' | '1:1' | '4:3' | '3:4' | '16:9' | '9:16'
 const ASPECTS: Option<Aspect>[] = (['free', '1:1', '4:3', '3:4', '16:9', '9:16'] as Aspect[])
   .map(a => ({ value: a, label: a === 'free' ? 'Free' : a }))
@@ -104,9 +97,8 @@ type Item = {
   trim: [number, number] | null
   crop: Crop
   aspect: Aspect
-  /** Keyframed crops, in time order (replacing `crop`, if any), and how to move between them. */
+  /** Keyframed crops, in time order (replacing `crop`, if any), each with how it moves to the next. */
   keys: Key[]
-  ease: Ease
   gif?: Result
   audio?: AudioOut
   /** The last batch's error for this video. */
@@ -117,8 +109,8 @@ type Item = {
 const MEDIA_ERRORS = ['unknown error', 'loading was aborted', 'network error', 'decoding failed', 'format or codec not supported']
 
 /** The GIF settings, for one video's trim and crop. */
-const gifOptions = (s: Settings, start: number, end: number, { crop, keys, ease }: Pick<Item, 'crop' | 'keys' | 'ease'>): EncodeOptions => ({
-  start, end, crop, keys, ease,
+const gifOptions = (s: Settings, start: number, end: number, { crop, keys }: Pick<Item, 'crop' | 'keys'>): EncodeOptions => ({
+  start, end, crop, keys,
   size: s.size, fps: s.fps, speed: s.speed, colors: s.colors, dither: s.dither, lossy: s.lossy, loop: s.loop, direction: s.direction,
 })
 
@@ -177,7 +169,6 @@ export default function App() {
   const crop = item?.crop ?? FULL
   const aspect = item?.aspect ?? 'free'
   const keys = item?.keys ?? NO_KEYS
-  const ease = item?.ease ?? 'smooth'
   const patch = useCallback((id: number | null, f: (it: Item) => Partial<Item>) => {
     setItems(its => its.map(it => it.id === id ? { ...it, ...f(it) } : it))
   }, [])
@@ -185,7 +176,6 @@ export default function App() {
   const setCrop = useCallback((c: Crop) => patch(curId, () => ({ crop: c })), [patch, curId])
   const setAspect = useCallback((a: Aspect) => patch(curId, () => ({ aspect: a })), [patch, curId])
   const setKeys = useCallback((f: (keys: Key[]) => Key[]) => patch(curId, it => ({ keys: f(it.keys) })), [patch, curId])
-  const setEase = useCallback((e: Ease) => patch(curId, () => ({ ease: e })), [patch, curId])
 
   const select = useCallback((it: Item) => {
     setCurId(it.id)
@@ -197,7 +187,7 @@ export default function App() {
 
   /** Open videos: replacing the queue, or joining it. */
   const load = useCallback((files: File[], append = false) => {
-    const added: Item[] = files.map(file => ({ id: nextId++, file, trim: null, crop: FULL, aspect: 'free', keys: [], ease: 'smooth' }))
+    const added: Item[] = files.map(file => ({ id: nextId++, file, trim: null, crop: FULL, aspect: 'free', keys: [] }))
     if (!added.length) return
     if (append) {
       setItems(its => [...its, ...added])
@@ -366,9 +356,9 @@ export default function App() {
   const toggleKey = useCallback(() => {
     const t = videoRef.current?.currentTime
     if (t === undefined) return
-    patch(curId, ({ keys, ease, crop }) => {
+    patch(curId, ({ keys, crop }) => {
       const i = keyAt(keys, t)
-      return { keys: i >= 0 ? keys.filter((_, j) => j !== i) : setKey(keys, t, keys.length ? cropAt(keys, ease, t) : crop) }
+      return { keys: i >= 0 ? keys.filter((_, j) => j !== i) : setKey(keys, t, keys.length ? cropAt(keys, t) : crop) }
     })
   }, [patch, curId])
 
@@ -381,7 +371,7 @@ export default function App() {
     const frames = frameOrder(n, settings.direction).length
     return { ...dims, frames, duration: frames / settings.fps }
   })()
-  const estimate = useGifEstimate(file, mode === 'gif' && meta ? gifOptions(settings, start, end, { crop, keys, ease }) : null)
+  const estimate = useGifEstimate(file, mode === 'gif' && meta ? gifOptions(settings, start, end, { crop, keys }) : null)
 
   // Videos a batch in this mode would process: all of them, less (for audio) those known to have no audio track.
   const targets = useMemo(
@@ -633,7 +623,7 @@ export default function App() {
               {noPreview && <Poster videoRef={videoRef} thumbs={thumbs} duration={meta.duration} />}
               {!meta && !loadError && <div className="stage-loading">Loading video…</div>}
               {meta && mode === 'gif' && (
-                <KeyedCrop videoRef={videoRef} crop={crop} setCrop={setCrop} keys={keys} setKeys={setKeys} ease={ease} ratio={ratio} />
+                <KeyedCrop videoRef={videoRef} crop={crop} setCrop={setCrop} keys={keys} setKeys={setKeys} ratio={ratio} />
               )}
             </div>
             {stageNote && <div className="stage-note" role="alert">{stageNote}</div>}
@@ -716,7 +706,7 @@ export default function App() {
                     <span className="field-label">Motion</span>
                     <div className="motion-row">
                       <KeyButton videoRef={videoRef} keys={keys} toggle={toggleKey} />
-                      {keys.length > 1 && <Segmented value={ease} options={EASES} onChange={setEase} />}
+                      <EasePicker videoRef={videoRef} keys={keys} setKeys={setKeys} />
                     </div>
                   </div>
                   <Segmented label="Size" value={settings.size} options={SIZES} onChange={size => update({ size })} />

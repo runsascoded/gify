@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
-import { cropAt, EASES, KEY_EPS, reshape, setKey, type Ease, type Key } from '../src/lib/keyframes'
+import { cropAt, EASES, KEY_EPS, reshape, segmentAt, setEase, setKey, type Ease, type Key } from '../src/lib/keyframes'
 import type { Crop } from '../src/lib/geometry'
 import { parseGif } from './gif'
 import { FIXTURES, OUT } from './helpers'
@@ -20,26 +20,55 @@ test('eases start at 0 and end at 1, with their own pace in between', () => {
   expect(at(1)).toEqual({ linear: 1, smooth: 1, in: 1, out: 1, hold: 1 })
 })
 
+/** Two keyframes, zooming from the full frame at 0s to the top-left quadrant at 2s, by `ease`. */
+const zoom = (ease: Ease): Key[] => [{ t: 0, crop: FULL, ease }, { t: 2, crop: TOP_LEFT, ease }]
+
 test('crop between keyframes: center moves linearly, size scales geometrically', () => {
-  const keys: Key[] = [{ t: 0, crop: FULL }, { t: 2, crop: TOP_LEFT }]
-  expect(cropAt(keys, 'linear', -1)).toEqual(FULL)
-  expect(cropAt(keys, 'linear', 0)).toEqual(FULL)
-  expect(cropAt(keys, 'linear', 2)).toEqual(TOP_LEFT)
-  expect(cropAt(keys, 'linear', 3)).toEqual(TOP_LEFT)
+  expect(cropAt(zoom('linear'), -1)).toEqual(FULL)
+  expect(cropAt(zoom('linear'), 0)).toEqual(FULL)
+  expect(cropAt(zoom('linear'), 2)).toEqual(TOP_LEFT)
+  expect(cropAt(zoom('linear'), 3)).toEqual(TOP_LEFT)
   // Halfway: size √(1 · 0.5) = 0.7071, centered at (0.5 + 0.25) / 2 = 0.375.
-  expect(r4(cropAt(keys, 'linear', 1))).toEqual({ x: 0.0214, y: 0.0214, w: 0.7071, h: 0.7071 })
+  expect(r4(cropAt(zoom('linear'), 1))).toEqual({ x: 0.0214, y: 0.0214, w: 0.7071, h: 0.7071 })
   // A quarter of the way, smooth has moved 1/16 of the way: size 0.5^(1/16).
-  expect(r4(cropAt(keys, 'smooth', 0.5))).toEqual({ x: 0.0056, y: 0.0056, w: 0.9576, h: 0.9576 })
-  expect(cropAt(keys, 'hold', 1.99)).toEqual(FULL)
+  expect(r4(cropAt(zoom('smooth'), 0.5))).toEqual({ x: 0.0056, y: 0.0056, w: 0.9576, h: 0.9576 })
+  expect(cropAt(zoom('hold'), 1.99)).toEqual(FULL)
 })
 
-test('setKey inserts in time order, or replaces the keyframe at that time', () => {
-  const a: Key = { t: 0, crop: FULL }
-  const b: Key = { t: 2, crop: TOP_LEFT }
+test('each segment moves by its first keyframe\'s ease', () => {
+  const mid: Crop = { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }
+  // Linear zoom into the center, hold there, then cut to the top-left quadrant at 3s. The last keyframe's ease is
+  // unused.
+  const keys: Key[] = [{ t: 0, crop: FULL, ease: 'linear' }, { t: 2, crop: mid, ease: 'hold' }, { t: 3, crop: TOP_LEFT, ease: 'in' }]
+  expect(r4(cropAt(keys, 1))).toEqual({ x: 0.1464, y: 0.1464, w: 0.7071, h: 0.7071 })
+  expect(cropAt(keys, 2)).toEqual(mid)
+  expect(cropAt(keys, 2.99)).toEqual(mid)
+  expect(cropAt(keys, 3)).toEqual(TOP_LEFT)
+  expect(cropAt(keys, 4)).toEqual(TOP_LEFT)
+})
+
+test('segmentAt: the segment the playhead is in; at a keyframe, the one leaving it', () => {
+  const times = [0, 2, 3]
+  expect([-1, 0, 1, 2 - KEY_EPS / 2, 2, 2.5, 3, 4].map(t => segmentAt(times, t))).toEqual([0, 0, 0, 1, 1, 1, 1, 1])
+  expect([segmentAt([], 1), segmentAt([1], 1)]).toEqual([-1, -1])
+})
+
+test('setEase sets one segment\'s ease', () => {
+  expect(setEase(zoom('smooth'), 0, 'hold')).toEqual([{ t: 0, crop: FULL, ease: 'hold' }, { t: 2, crop: TOP_LEFT, ease: 'smooth' }])
+})
+
+test('setKey inserts in time order, or replaces the crop of the keyframe at that time', () => {
+  const a: Key = { t: 0, crop: FULL, ease: 'linear' }
+  const b: Key = { t: 2, crop: TOP_LEFT, ease: 'out' }
   const mid: Crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }
-  expect(setKey([a, b], 1, mid)).toEqual([a, { t: 1, crop: mid }, b])
-  // Within `KEY_EPS` of an existing keyframe: that one, keeping its time.
-  expect(setKey([a, b], 2 - KEY_EPS / 2, mid)).toEqual([a, { t: 2, crop: mid }])
+  // Splitting a segment: both halves keep its ease.
+  expect(setKey([a, b], 1, mid)).toEqual([a, { t: 1, crop: mid, ease: 'linear' }, b])
+  // Within `KEY_EPS` of an existing keyframe: that one, keeping its time and ease.
+  expect(setKey([a, b], 2 - KEY_EPS / 2, mid)).toEqual([a, { t: 2, crop: mid, ease: 'out' }])
+  // Past either end: the nearest segment's ease (not the last keyframe's own, which no segment used).
+  expect(setKey([a, b], 3, mid)).toEqual([a, b, { t: 3, crop: mid, ease: 'linear' }])
+  expect(setKey([b], -1, mid)).toEqual([{ t: -1, crop: mid, ease: 'out' }, b])
+  expect(setKey([], 1, mid)).toEqual([{ t: 1, crop: mid, ease: 'smooth' }])
 })
 
 test('reshape keeps center and area, fitting the frame', () => {
@@ -103,9 +132,9 @@ const displayedLayout = (page: Page) => page.evaluate(names => {
 
 /**
  * Keyframe the full frame at 0, then at `t2` drag the crop box's bottom-right corner to the frame's center (the
- * top-left quadrant), make the GIF, and return its path.
+ * top-left quadrant).
  */
-async function zoomToTopLeft(page: Page, clip: string, t2: number): Promise<string> {
+async function zoomToTopLeft(page: Page, clip: string, t2: number) {
   await page.goto('/')
   await page.locator('input[type=file]').setInputFiles(`${FIXTURES}/${clip}`)
   await expect(page.getByRole('button', { name: 'Make GIF' })).toBeVisible()
@@ -123,38 +152,84 @@ async function zoomToTopLeft(page: Page, clip: string, t2: number): Promise<stri
   await page.mouse.move(x - stage.width / 2, y - stage.height / 2, { steps: 8 })
   await page.mouse.up()
   await expect(page.getByRole('button', { name: '◆ Remove keyframe' })).toBeVisible()
+}
 
+/** Make the GIF, download it as `name`, and return its path. */
+async function makeGif(page: Page, name: string): Promise<string> {
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Make GIF' }).click()
   await page.getByRole('link', { name: 'Download' }).click()
   await mkdir(OUT, { recursive: true })
-  const path = `${OUT}/keyframes-${clip}.gif`
+  const path = `${OUT}/${name}.gif`
   await (await download).saveAs(path)
   return path
 }
 
-test('keyframed zoom: each frame shows the interpolated crop', async ({ page }) => {
-  const path = await zoomToTopLeft(page, 'quads.mp4', 1.9)
-  await expect(page.locator('.key-mark')).toHaveCount(2)
-  await expect(page.getByRole('button', { name: 'Keyframe at 0:00.00' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Keyframe at 0:01.90' })).toBeVisible()
-  await expect(page.locator('.motion-row').getByRole('radio', { name: 'Smooth' })).toHaveAttribute('aria-checked', 'true')
-  await expect(page.locator('.plan .frames')).toHaveText('480×270 · 30 frames · 2.00s')
-
-  const gif = parseGif(new Uint8Array(await readFile(path)))
-  expect({ width: gif.width, height: gif.height, frames: gif.frames.length }).toEqual({ width: 480, height: 270, frames: 30 })
-  const keys: Key[] = [{ t: 0, crop: FULL }, { t: 1.9, crop: TOP_LEFT }]
-  const layout: (keyof Quads)[] = ['red', 'lime', 'blue', 'white']
-  // 15fps: frame n samples t = n / 15.
-  for (const n of [0, 8, 15, 22, 29]) {
-    const expected = expectedFractions(cropAt(keys, 'smooth', n / 15), layout)
+/** Frames `ns` of the 15fps GIF at `path` show `keys`' crop at their times, to within 2% per color. */
+function expectFrames(path: string, keys: Key[], layout: (keyof Quads)[], ns: number[]) {
+  for (const n of ns) {
+    const expected = expectedFractions(cropAt(keys, n / 15), layout)
     const actual = colorFractions(path, n)
     for (const k of Object.keys(expected) as (keyof Quads)[]) expect(Math.abs(actual[k] - expected[k]), `frame ${n} ${k}: ${JSON.stringify({ actual, expected })}`).toBeLessThanOrEqual(0.02)
   }
+}
+
+const QUADS: (keyof Quads)[] = ['red', 'lime', 'blue', 'white']
+const motion = (page: Page) => page.locator('.motion-row')
+
+test('keyframed zoom: each frame shows the interpolated crop', async ({ page }) => {
+  await zoomToTopLeft(page, 'quads.mp4', 1.9)
+  await expect(page.locator('.key-mark')).toHaveCount(2)
+  await expect(page.getByRole('button', { name: 'Keyframe at 0:00.00' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Keyframe at 0:01.90' })).toBeVisible()
+  await expect(motion(page).getByRole('radio', { name: 'Smooth' })).toHaveAttribute('aria-checked', 'true')
+  // One stretch: no need to say which, or tint it.
+  await expect(motion(page).locator('.seg-span')).toHaveCount(0)
+  await expect(page.locator('.key-seg')).toHaveCount(0)
+  await expect(page.locator('.plan .frames')).toHaveText('480×270 · 30 frames · 2.00s')
+
+  const path = await makeGif(page, 'keyframes-quads.mp4')
+  const gif = parseGif(new Uint8Array(await readFile(path)))
+  expect({ width: gif.width, height: gif.height, frames: gif.frames.length }).toEqual({ width: 480, height: 270, frames: 30 })
+  // 15fps: frame n samples t = n / 15.
+  expectFrames(path, [{ t: 0, crop: FULL, ease: 'smooth' }, { t: 1.9, crop: TOP_LEFT, ease: 'smooth' }], QUADS, [0, 8, 15, 22, 29])
+})
+
+test('each stretch between keyframes has its own ease, set at the playhead', async ({ page }) => {
+  await zoomToTopLeft(page, 'quads.mp4', 1.9)
+  // A third keyframe at 1s splits the zoom where it is; then the second stretch holds that crop.
+  await seek(page, 1)
+  await page.getByRole('button', { name: '◇ Add keyframe' }).click()
+  await seek(page, 1.4)
+  await expect(motion(page).locator('.seg-span')).toHaveText('0:01.00–0:01.90')
+  await motion(page).getByRole('radio', { name: 'Hold' }).click()
+  await expect(motion(page).getByRole('radio', { name: 'Hold' })).toHaveAttribute('aria-checked', 'true')
+  // The tint spans the playhead's stretch: from the 1s diamond to the 1.9s one.
+  const center = async (name: string) => {
+    const b = (await page.getByRole('button', { name }).boundingBox())!
+    return b.x + b.width / 2
+  }
+  const tint = (await page.locator('.key-seg').boundingBox())!
+  expect(tint.x).toBeCloseTo(await center('Keyframe at 0:01.00'), 0)
+  expect(tint.x + tint.width).toBeCloseTo(await center('Keyframe at 0:01.90'), 0)
+
+  // The first stretch is still smooth, and at a keyframe the picker shows the stretch leaving it.
+  await seek(page, 0.5)
+  await expect(motion(page).locator('.seg-span')).toHaveText('0:00.00–0:01.00')
+  await expect(motion(page).getByRole('radio', { name: 'Smooth' })).toHaveAttribute('aria-checked', 'true')
+  await page.getByRole('button', { name: 'Keyframe at 0:01.00' }).dispatchEvent('pointerdown')
+  await expect(motion(page).locator('.seg-span')).toHaveText('0:01.00–0:01.90')
+  await expect(motion(page).getByRole('radio', { name: 'Hold' })).toHaveAttribute('aria-checked', 'true')
+
+  const path = await makeGif(page, 'keyframes-hold')
+  const zoom: Key[] = [{ t: 0, crop: FULL, ease: 'smooth' }, { t: 1.9, crop: TOP_LEFT, ease: 'smooth' }]
+  const keys: Key[] = [{ ...zoom[0] }, { t: 1, crop: cropAt(zoom, 1), ease: 'hold' }, zoom[1]]
+  expectFrames(path, keys, QUADS, [0, 8, 15, 22, 28, 29])
 })
 
 test('keyframed zoom on a rotated video crops what the preview shows', async ({ page }) => {
-  const path = await zoomToTopLeft(page, 'quads-rotated.mov', 1.9)
+  await zoomToTopLeft(page, 'quads-rotated.mov', 1.9)
+  const path = await makeGif(page, 'keyframes-quads-rotated.mov')
   const layout = await displayedLayout(page)
   const gif = parseGif(new Uint8Array(await readFile(path)))
   expect({ width: gif.width, height: gif.height, frames: gif.frames.length }).toEqual({ width: 270, height: 480, frames: 30 })
