@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy — gif.rbw.sh</title>
+    <meta name="description" content="What gif.rbw.sh does with your videos and your Google Photos data." />
+    <meta name="theme-color" content="#0d1117" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <script>
+      // Same theme as the app (see src/lib/theme.ts): dark unless set to light or system.
+      try {
+        const t = localStorage.getItem('gify:theme')
+        if (t === 'light' || t === 'system') document.documentElement.dataset.theme = t
+      } catch {}
+    </script>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0d1117; --fg: #e6edf3; --fg-mute: #8b949e; --border: #30363d; --accent: #58a6ff;
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #fafafa; --fg: #111; --fg-mute: #555; --border: #ddd; --accent: #0366d6;
+      }
+      @media (prefers-color-scheme: light) {
+        :root[data-theme="system"] {
+          color-scheme: light;
+          --bg: #fafafa; --fg: #111; --fg-mute: #555; --border: #ddd; --accent: #0366d6;
+        }
+      }
+      body {
+        margin: 0 auto;
+        max-width: 42rem;
+        padding: 1.5rem 1.25rem 4rem;
+        background: var(--bg);
+        color: var(--fg);
+        font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      }
+      h1 { margin: 0; font-size: 1.6rem; }
+      h2 { margin: 1.75rem 0 0.25rem; font-size: 1.1rem; }
+      .sub { margin: 0.25rem 0 0; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); color: var(--fg-mute); }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      code { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 0.9em; }
+      li + li { margin-top: 0.4rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Privacy</h1>
+    <p class="sub"><a href="/">gif.rbw.sh</a> · Last updated December 29, 2026</p>
+
+    <p>gif.rbw.sh turns videos into GIFs, and extracts their audio, entirely in your browser. It has no accounts, ads, cookies or analytics.</p>
+
+    <h2>Videos from your device</h2>
+    <p>Videos you open, drop, paste or share to the app are processed on your device and never uploaded. Videos shared to the installed app on Android pass through your browser’s storage on the way in, and are removed from it once the app opens them.</p>
+
+    <h2>Google Photos</h2>
+    <p>“From Google Photos” is optional. When you use it:</p>
+    <ul>
+      <li><b>What the app can access.</b> You sign in with Google and grant one permission, <code>photospicker.mediaitems.readonly</code>. It lets the app open Google’s Photos picker and read the items you pick there. The app can’t see the rest of your library, and it can’t change or delete anything.</li>
+      <li><b>How it’s used.</b> The videos you pick are downloaded into this page and converted on your device, as if you had opened them from a file. The app reads nothing else from your Google account.</li>
+      <li><b>How it’s downloaded.</b> Google’s servers don’t let web pages download Photos media directly, so the download passes through a small relay on this site (a Cloudflare Pages Function). The relay forwards your access token to Google and streams the video straight back to your browser. It doesn’t store or log the video or the token.</li>
+      <li><b>Storage.</b> The access token is kept only in the page’s memory: it isn’t saved, and it expires after an hour. When the download finishes, the app deletes the picking session at Google. Reloading or closing the page forgets the token.</li>
+      <li><b>Sharing.</b> Data from Google is never shared or sold, used for advertising, or used to train AI models, and no person reads it.</li>
+      <li><b>Revoking access.</b> You can remove the app’s access at any time, in your Google Account under <a href="https://myaccount.google.com/connections">Third-party apps &amp; services</a>.</li>
+    </ul>
+    <p>gif.rbw.sh’s use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+    <h2>Settings</h2>
+    <p>Your settings (theme and GIF options) are saved in your browser’s local storage, and never sent anywhere.</p>
+
+    <h2>Hosting</h2>
+    <p>The site is served by Cloudflare, which handles the requests that deliver it, under <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare’s privacy policy</a>.</p>
+
+    <h2>Contact</h2>
+    <p>The code is open source, at <a href="https://github.com/runsascoded/gify">github.com/runsascoded/gify</a>. For questions or concerns, <a href="https://github.com/runsascoded/gify/issues">open an issue</a> there.</p>
+  </body>
+</html>

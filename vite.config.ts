@@ -3,9 +3,17 @@ import { defineConfig, type Connect, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { proxyMedia } from './server/gphotos-media'
 
-/** The Pages Functions under functions/api, for the dev and preview servers. */
+/** Static pages Cloudflare Pages serves without the `.html` (`public/privacy.html` at `/privacy`). */
+const PAGES = ['/privacy']
+
+/** The Pages Functions under functions/api, and Pages' extensionless URLs, for the dev and preview servers. */
 function api(): Plugin {
   const handle: Connect.NextHandleFunction = (req, res, next) => {
+    const path = req.url?.split('?')[0]
+    if (path && PAGES.includes(path)) {
+      req.url = `${path}.html`
+      return next()
+    }
     if (!req.url?.startsWith('/api/gphotos-media?')) return next()
     const request = new Request(new URL(req.url, 'http://localhost'), { headers: { authorization: req.headers.authorization ?? '' } })
     proxyMedia(request).then(r => {

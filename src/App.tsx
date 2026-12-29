@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import GooglePhotos from './components/GooglePhotos'
+import Install, { InstallPitch } from './components/Install'
 import KeyButton from './components/KeyButton'
 import KeyedCrop from './components/KeyedCrop'
 import Poster from './components/Poster'
@@ -575,6 +576,7 @@ export default function App() {
           <a className="gh" href={REPO} target="_blank" rel="noopener noreferrer" aria-label="Source on GitHub"><GitHubIcon /></a>
         </div>
         <div className="tools">
+          <Install />
           <ThemeToggle />
           {file && (
             <button type="button" className="change" onClick={pick}>
@@ -603,6 +605,12 @@ export default function App() {
             <span className="hint">or drop / paste them anywhere</span>
           </button>
           <GooglePhotos onFiles={files => load(files)} />
+          <footer className="about">
+            <p><b>gif.rbw.sh</b> turns videos into GIFs, or extracts their audio, entirely in your browser: trim, crop, pan and zoom, resize, speed, loop. Videos from your device never leave it.</p>
+            <InstallPitch />
+            {gphotos && <p><b>From Google Photos</b> opens Google’s picker: the app can read only the videos you pick there, to convert them here.</p>}
+            <p><a href="/privacy">Privacy</a> · <a href={REPO} target="_blank" rel="noopener noreferrer">Source</a></p>
+          </footer>
         </div>
       ) : (
         <main>
