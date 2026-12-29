@@ -124,6 +124,13 @@ test('sign-in refused: says so', async ({ page, context }) => {
   await expect(page.getByRole('button', { name: 'From Google Photos' })).toBeEnabled()
 })
 
+test('the sign-in redirect page drops the token from its URL at once', async ({ page }) => {
+  // Cloudflare Web Analytics injects its beacon into every page, after this one's own script; the beacon reports
+  // the page's URL, which must not carry the token by then.
+  await page.goto('/oauth.html#access_token=tok-123&token_type=Bearer&expires_in=3599&state=s1')
+  expect(await page.evaluate(() => location.href)).toBe(new URL('/oauth.html', page.url()).href)
+})
+
 test.describe('media proxy', () => {
   const realFetch = globalThis.fetch
   test.afterEach(() => { globalThis.fetch = realFetch })
