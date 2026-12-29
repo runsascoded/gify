@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import GooglePhotos from './components/GooglePhotos'
 import KeyButton from './components/KeyButton'
 import KeyedCrop from './components/KeyedCrop'
 import Poster from './components/Poster'
@@ -19,6 +20,7 @@ import { frameOrder, sampleTimes, type Direction } from './lib/timing'
 import { onLaunchFiles, takeSharedFiles } from './lib/intake'
 import { useFilmstrip } from './lib/useFilmstrip'
 import { useGifEstimate } from './lib/useGifEstimate'
+import { enabled as gphotos } from './lib/gphotos'
 import { useSpectrogram } from './lib/useSpectrogram'
 import './App.sass'
 
@@ -595,10 +597,13 @@ export default function App() {
       />
 
       {!src ? (
-        <button type="button" className="dropzone" onClick={pick}>
-          <span className="big">Choose videos</span>
-          <span className="hint">or drop / paste them anywhere</span>
-        </button>
+        <div className="intake">
+          <button type="button" className="dropzone" onClick={pick}>
+            <span className="big">Choose videos</span>
+            <span className="hint">or drop / paste them anywhere</span>
+          </button>
+          <GooglePhotos onFiles={files => load(files)} />
+        </div>
       ) : (
         <main>
           <section className="editor">
@@ -662,6 +667,7 @@ export default function App() {
                   select={id => { const it = items.find(i => i.id === id); if (it && id !== curId) select(it) }}
                   remove={remove}
                   add={addVideos}
+                  addFrom={<GooglePhotos label="+ Google Photos" onFiles={files => load(files, true)} />}
                   footer={outs.length > 1 && (
                     <>
                       {canShare(outFiles) && <button type="button" onClick={() => share(outFiles)}>Share all ({outs.length})</button>}
@@ -673,9 +679,17 @@ export default function App() {
                 <div className="input-info">
                   <Tooltip label={file.name}><span className="name">{file.name}</span></Tooltip>
                   <span>{item && detailOf(item)}</span>
-                  <Tooltip label="Add more videos, to convert together">
-                    <button type="button" className="add" onClick={addVideos} aria-label="Add videos">+</button>
-                  </Tooltip>
+                  {!gphotos && (
+                    <Tooltip label="Add more videos, to convert together">
+                      <button type="button" className="add" onClick={addVideos} aria-label="Add videos">+</button>
+                    </Tooltip>
+                  )}
+                </div>
+              )}
+              {items.length === 1 && gphotos && (
+                <div className="queue-actions">
+                  <button type="button" onClick={addVideos}>+ Add videos</button>
+                  <GooglePhotos label="+ Google Photos" onFiles={files => load(files, true)} />
                 </div>
               )}
               <Segmented label="Make" value={mode} options={MODES} onChange={setMode} />

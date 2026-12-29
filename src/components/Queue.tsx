@@ -12,12 +12,14 @@ export type Row = {
 }
 
 /** The videos being converted together: pick one to edit (trim, crop) and see its result. */
-export default function Queue({ rows, current, select, remove, add, footer }: {
+export default function Queue({ rows, current, select, remove, add, addFrom, footer }: {
   rows: Row[]
   current: number | null
   select: (id: number) => void
   remove: (id: number) => void
   add: () => void
+  /** Other places to add videos from. */
+  addFrom?: ReactNode
   footer?: ReactNode
 }) {
   return (
@@ -40,6 +42,7 @@ export default function Queue({ rows, current, select, remove, add, footer }: {
       </ol>
       <div className="queue-actions">
         <button type="button" onClick={add}>+ Add videos</button>
+        {addFrom}
         {footer}
       </div>
     </div>

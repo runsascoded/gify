@@ -124,6 +124,7 @@ test('add and remove videos', async ({ page }) => {
   // Removing the current video selects the next; one left drops back to the single-video layout.
   await page.getByRole('button', { name: 'Remove h264-aac.mp4' }).click()
   await expect(page.locator('.queue')).toHaveCount(0)
-  await expect(page.locator('.input-info')).toHaveText(/^mono-aac\.mp4[\d.]+ KB · 0:03\.00 · 320×240\+$/)
+  await expect(page.locator('.input-info')).toHaveText(/^mono-aac\.mp4[\d.]+ KB · 0:03\.00 · 320×240$/)
+  await expect(page.locator('.queue-actions button')).toHaveText(['+ Add videos', '+ Google Photos'])
   await expect(page.getByRole('button', { name: 'Make GIF' })).toBeVisible()
 })
