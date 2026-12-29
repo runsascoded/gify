@@ -12,7 +12,7 @@ test('desktop: what the app is, what it does with Google Photos, and the privacy
   await page.locator('.about a', { hasText: 'Privacy' }).click()
   await expect(page).toHaveURL(/\/privacy$/)
   await expect(page.locator('h1')).toHaveText('Privacy')
-  await expect(page.locator('h2')).toHaveText(['Videos from your device', 'Google Photos', 'Settings', 'Hosting', 'Contact'])
+  await expect(page.locator('h2')).toHaveText(['Videos from your device', 'Google Photos', 'Settings', 'Visit counts', 'Hosting', 'Contact'])
 })
 
 test('Android: no Google Photos button, so no word about it', async ({ browser }) => {

@@ -66,7 +66,7 @@ The suite runs in installed Google Chrome (`channel: 'chrome'`), since Playwrigh
 
 ## Privacy
 
-[`public/privacy.html`] (served at [/privacy]): no accounts, ads, cookies or analytics; videos from the device stay on it; what Google Photos access covers, the download relay, and Google's Limited Use statement. The home page links it, with a short description of the app, as Google's OAuth verification requires.
+[`public/privacy.html`] (served at [/privacy]): no accounts, ads or cookies; visits counted in total by Cloudflare Web Analytics (enabled on the Pages project, which injects its beacon); videos from the device stay on it; what Google Photos access covers, the download relay, and Google's Limited Use statement. The home page links it, with a short description of the app, as Google's OAuth verification requires.
 
 ## Deploy
 
