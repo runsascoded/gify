@@ -3,6 +3,7 @@ import {
   arrow, autoUpdate, flip, FloatingArrow, FloatingPortal, offset, shift,
   useClick, useDismiss, useFloating, useFocus, useHover, useInteractions, useRole,
 } from '@floating-ui/react'
+import type { TipProps } from 'tk-keyframes'
 import './Tooltip.sass'
 
 // A floating-ui tooltip (hover + focus on desktop; opt into tap-to-toggle via
@@ -46,4 +47,9 @@ export default function Tooltip({ label, openOnClick = false, children }: {
       )}
     </>
   )
+}
+
+/** `Tooltip` as tk's components take one (their `Tip` prop). */
+export function Tip({ content, children }: TipProps) {
+  return <Tooltip label={content}>{children as ReactElement<Record<string, unknown>>}</Tooltip>
 }

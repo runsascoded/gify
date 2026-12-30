@@ -1,6 +1,6 @@
 import type { RefObject } from 'react'
+import { usePlayhead } from 'tk-keyframes'
 import { keyAt, type Key } from '../lib/keyframes'
-import { usePlayhead } from '../lib/usePlayhead'
 import Tooltip from './Tooltip'
 
 /** Adds a keyframe at the playhead, or removes the one there. */

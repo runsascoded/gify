@@ -1,7 +1,7 @@
 import { useRef, type RefObject } from 'react'
 import type { Crop } from '../lib/geometry'
+import { usePlayhead } from 'tk-keyframes'
 import { cropAt, keyAt, setKey, type Key } from '../lib/keyframes'
-import { usePlayhead } from '../lib/usePlayhead'
 import CropBox from './CropBox'
 
 /**
@@ -23,7 +23,7 @@ export default function KeyedCrop({ videoRef, crop, setCrop, keys, setKeys, rati
   const keyed = keys.length > 0
   // Keyframes share one shape (the GIF's frame); only a lone keyframe, edited at its own time, can change it.
   const lone = keys.length === 1 && keyAt(keys, t) === 0
-  const lock = ratio ?? (keyed && !lone ? keys[0].crop.w / keys[0].crop.h : null)
+  const lock = ratio ?? (keyed && !lone ? keys[0].value.w / keys[0].value.h : null)
   return (
     <CropBox
       crop={keyed ? cropAt(keys, t) : crop}

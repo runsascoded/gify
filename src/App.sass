@@ -227,18 +227,35 @@
       .thirds
         display: none
 
-  .trim
-    user-select: none
-    .trim-track
-      position: relative
-      height: 48px
-      border-radius: 6px
-      background: var(--bg-elev)
-      border: 1px solid var(--border)
-      touch-action: none
-      cursor: pointer
-    &.tall .trim-track
-      height: 72px
+  // tk-keyframes' timeline, and its ease picker's tk-toggle buttons, in the app's colors
+  .tk-kf, .tk-kf-ease
+    --tk-kf-bg: var(--bg-elev)
+    --tk-kf-border: var(--border)
+    --tk-kf-accent: var(--accent)
+    --tk-kf-mono: var(--mono)
+    --tk-kf-muted: var(--fg-mute)
+    --tk-kf-fg: var(--fg)
+    --tk-tg-bg: var(--bg-elev)
+    --tk-tg-border: var(--border)
+    --tk-tg-radius: 6px
+    --tk-tg-padding: 0.3rem 0.6rem
+    --tk-tg-on-bg: var(--accent)
+    --tk-tg-hover-bg: var(--bg)
+    .tk-kf-times, .tk-kf-span
+      font-size: 0.8rem
+    // As tall as the app's other buttons
+    .tk-tg-option
+      line-height: inherit
+
+  .tk-kf
+    // Taller, for a spectrogram
+    &.tall
+      --tk-kf-height: 72px
+    // The app's own button style (padding, border, background) would reach the keyframe diamonds
+    .tk-kf-mark
+      padding: 0
+      border: none
+      background: none
     .spectrogram
       position: absolute
       inset: 0
@@ -256,82 +273,6 @@
         min-width: 0
         height: 100%
         object-fit: cover
-    .shade
-      position: absolute
-      top: 0
-      bottom: 0
-      background: rgba(0, 0, 0, 0.6)
-      pointer-events: none
-    .sel
-      position: absolute
-      top: -1px
-      bottom: -1px
-      border-top: 3px solid var(--accent)
-      border-bottom: 3px solid var(--accent)
-      pointer-events: none
-    // The keyframe stretch the playhead is in (whose ease the Motion row sets)
-    .key-seg
-      position: absolute
-      top: 0
-      bottom: 0
-      background: rgba(245, 196, 0, 0.22)
-      box-shadow: inset 0 -3px 0 #f5c400
-      pointer-events: none
-    .playhead
-      position: absolute
-      top: -4px
-      bottom: -4px
-      width: 2px
-      margin-left: -1px
-      background: #fff
-      box-shadow: 0 0 2px rgba(0, 0, 0, 0.9)
-      pointer-events: none
-    .trim-handle
-      position: absolute
-      top: -1px
-      bottom: -1px
-      width: 28px
-      margin-left: -14px
-      cursor: ew-resize
-      &::after
-        content: ''
-        position: absolute
-        top: 0
-        bottom: 0
-        left: 9px
-        width: 10px
-        background: var(--accent)
-        border-radius: 3px
-    // Keyframes: diamonds on the bottom edge (a large touch target around a small mark).
-    .key-mark
-      position: absolute
-      bottom: -11px
-      width: 24px
-      height: 24px
-      margin-left: -12px
-      padding: 0
-      border: none
-      background: none
-      cursor: pointer
-      &::after
-        content: ''
-        position: absolute
-        left: 7px
-        top: 7px
-        width: 10px
-        height: 10px
-        background: #f5c400
-        border: 1px solid rgba(0, 0, 0, 0.8)
-        transform: rotate(45deg)
-    .trim-times
-      display: flex
-      justify-content: space-between
-      font-family: var(--mono)
-      font-size: 0.8rem
-      color: var(--fg-mute)
-      margin-top: 0.2rem
-      .len
-        color: var(--fg)
 
   .transport
     display: flex
@@ -381,11 +322,6 @@
       white-space: nowrap
       &.on
         border-color: #f5c400
-    .seg-span
-      font-family: var(--mono)
-      font-size: 0.8rem
-      color: var(--fg-mute)
-      white-space: nowrap
 
   .segmented
     display: inline-flex

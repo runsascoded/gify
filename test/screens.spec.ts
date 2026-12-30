@@ -28,7 +28,7 @@ test('phone layout, audio', async ({ page }) => {
   // `AUDIO_CLIP=…` to see the spectrogram of something more interesting than two tones.
   await page.locator('input[type=file]').setInputFiles(process.env.AUDIO_CLIP ?? `${FIXTURES}/h264-aac.mp4`)
   await page.getByRole('radio', { name: 'Audio', exact: true }).click()
-  await expect(page.locator('.trim canvas.spectrogram')).toBeVisible()
+  await expect(page.locator('.tk-kf canvas.spectrogram')).toBeVisible()
   await page.getByRole('button', { name: 'Extract audio' }).click()
   await expect(page.getByRole('link', { name: 'Download' })).toBeVisible()
   await page.evaluate(() => document.querySelector('video')!.pause())

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import EasePicker from './components/EasePicker'
+import { EasePicker, Timeline } from 'tk-keyframes'
 import GooglePhotos from './components/GooglePhotos'
 import Install, { InstallPitch } from './components/Install'
 import KeyButton from './components/KeyButton'
@@ -8,15 +8,14 @@ import Poster from './components/Poster'
 import Queue, { type Row } from './components/Queue'
 import Segmented, { type Option } from './components/Segmented'
 import Spectrogram from './components/Spectrogram'
-import Tooltip from './components/Tooltip'
+import Tooltip, { Tip } from './components/Tooltip'
 import ThemeToggle from './components/ThemeToggle'
-import TrimBar from './components/TrimBar'
 import { copies, encodeBitrate, estimateSize, extractAudio, probeMedia, type AudioFormat, type AudioResult, type MediaInfo } from './lib/audio'
 import type { Dither } from './lib/dither'
 import { encodeGif, type EncodeOptions, type EncodeResult } from './lib/encode'
 import { fmtBytes, fmtTime } from './lib/format'
 import { centeredCrop, cropPx, FULL, outputSize, type Crop } from './lib/geometry'
-import { cropAt, keyAt, reshape, setKey, widest, type Key } from './lib/keyframes'
+import { cropAt, keyAt, removeKey, reshape, setKey, widest, type Key } from './lib/keyframes'
 import { useSettings, type Settings } from './lib/settings'
 import { frameOrder, sampleTimes, type Direction } from './lib/timing'
 import { onLaunchFiles, takeSharedFiles } from './lib/intake'
@@ -24,6 +23,7 @@ import { useFilmstrip } from './lib/useFilmstrip'
 import { useGifEstimate } from './lib/useGifEstimate'
 import { enabled as gphotos } from './lib/gphotos'
 import { useSpectrogram } from './lib/useSpectrogram'
+import 'tk-keyframes/style.css'
 import './App.sass'
 
 const REPO = 'https://github.com/runsascoded/gify'
@@ -348,7 +348,7 @@ export default function App() {
     const ar = aspectRatio(a)
     if (!ar || !meta) return
     // Keyframes keep their framing, reshaped; a fixed crop becomes the largest centered one.
-    if (keys.length) setKeys(ks => ks.map(k => ({ ...k, crop: reshape(k.crop, ar / (meta.width / meta.height)) })))
+    if (keys.length) setKeys(ks => ks.map(k => ({ ...k, value: reshape(k.value, ar / (meta.width / meta.height)) })))
     else setCrop(centeredCrop(ar, meta.width, meta.height))
   }
 
@@ -358,7 +358,7 @@ export default function App() {
     if (t === undefined) return
     patch(curId, ({ keys, crop }) => {
       const i = keyAt(keys, t)
-      return { keys: i >= 0 ? keys.filter((_, j) => j !== i) : setKey(keys, t, keys.length ? cropAt(keys, t) : crop) }
+      return { keys: i >= 0 ? removeKey(keys, i) : setKey(keys, t, keys.length ? cropAt(keys, t) : crop) }
     })
   }, [patch, curId])
 
@@ -466,8 +466,10 @@ export default function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
+      // Not while typing; a focused radio (an ease) or checkbox still takes shortcuts
       const t = e.target as HTMLElement
-      if (t.closest('input, textarea, select, [contenteditable]')) return
+      if (t.closest('textarea, select, [contenteditable]')) return
+      if (t instanceof HTMLInputElement && t.type !== 'radio' && t.type !== 'checkbox') return
       const actions: Record<string, () => void> = {
         ' ': togglePlay, '[': setIn, ']': setOut, ',': () => step(-1), '.': () => step(1), Enter: go,
         ...(mode === 'gif' && { k: toggleKey }),
@@ -629,13 +631,13 @@ export default function App() {
             {stageNote && <div className="stage-note" role="alert">{stageNote}</div>}
             {meta && (
               <>
-                <TrimBar
-                  videoRef={videoRef}
+                <Timeline
+                  clock={videoRef}
                   duration={meta.duration}
                   start={start}
                   end={end}
-                  setTrim={setTrim}
-                  tall={mode === 'audio' && !!audioInfo}
+                  onTrim={setTrim}
+                  className={mode === 'audio' && audioInfo ? 'tall' : undefined}
                   marks={mode === 'gif' ? keys.map(k => k.t) : undefined}
                   strip={mode === 'audio' && spectrogram ? <Spectrogram image={spectrogram} /> : (
                     <div className="filmstrip">
@@ -706,7 +708,7 @@ export default function App() {
                     <span className="field-label">Motion</span>
                     <div className="motion-row">
                       <KeyButton videoRef={videoRef} keys={keys} toggle={toggleKey} />
-                      <EasePicker videoRef={videoRef} keys={keys} setKeys={setKeys} />
+                      <EasePicker clock={videoRef} keys={keys} onChange={ks => setKeys(() => ks)} Tip={Tip} />
                     </div>
                   </div>
                   <Segmented label="Size" value={settings.size} options={SIZES} onChange={size => update({ size })} />

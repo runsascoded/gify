@@ -149,7 +149,7 @@ test('M4A at 1.5× re-encodes', async ({ page }) => {
 
 test('spectrogram in the trim bar shows the tones', async ({ page }) => {
   await setup(page, 'h264-aac.mp4')
-  const canvas = page.locator('.trim canvas.spectrogram')
+  const canvas = page.locator('.tk-kf canvas.spectrogram')
   await expect(canvas).toHaveAttribute('width', '1024')
   // The two brightest bands mid-clip, as frequencies (bands are log-spaced, 50 Hz–16 kHz, 96 rows, top = high).
   const bands = await canvas.evaluate((c: HTMLCanvasElement) => new Promise<number[]>(resolve => {

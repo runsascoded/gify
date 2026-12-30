@@ -19,7 +19,8 @@
     "gifenc": "^1.0.3",
     "mediabunny": "^1.66.8",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tk-keyframes": "github:hudcostreets/tk#6e30af465beb43423699848628476a2c97db1aa8&path:/js/packages/tk-keyframes"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
-import { cropAt, EASES, KEY_EPS, reshape, segmentAt, setEase, setKey, type Ease, type Key } from '../src/lib/keyframes'
+import type { Ease } from 'tk-keyframes/core'
+import { cropAt, type Key } from '../src/lib/keyframes'
 import type { Crop } from '../src/lib/geometry'
 import { parseGif } from './gif'
 import { FIXTURES, OUT } from './helpers'
@@ -12,16 +13,8 @@ const TOP_LEFT: Crop = { x: 0, y: 0, w: 0.5, h: 0.5 }
 /** Round a crop's fields to 4 places, for exact comparison. */
 const r4 = (c: Crop) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, Math.round(v * 1e4) / 1e4]))
 
-test('eases start at 0 and end at 1, with their own pace in between', () => {
-  const at = (u: number) => Object.fromEntries((Object.keys(EASES) as Ease[]).map(e => [e, Math.round(EASES[e](u) * 1e4) / 1e4]))
-  expect(at(0)).toEqual({ linear: 0, smooth: 0, in: 0, out: 0, hold: 0 })
-  expect(at(0.25)).toEqual({ linear: 0.25, smooth: 0.0625, in: 0.0156, out: 0.5781, hold: 0 })
-  expect(at(0.5)).toEqual({ linear: 0.5, smooth: 0.5, in: 0.125, out: 0.875, hold: 0 })
-  expect(at(1)).toEqual({ linear: 1, smooth: 1, in: 1, out: 1, hold: 1 })
-})
-
 /** Two keyframes, zooming from the full frame at 0s to the top-left quadrant at 2s, by `ease`. */
-const zoom = (ease: Ease): Key[] => [{ t: 0, crop: FULL, ease }, { t: 2, crop: TOP_LEFT, ease }]
+const zoom = (ease: Ease): Key[] => [{ t: 0, value: FULL, ease }, { t: 2, value: TOP_LEFT, ease }]
 
 test('crop between keyframes: center moves linearly, size scales geometrically', () => {
   expect(cropAt(zoom('linear'), -1)).toEqual(FULL)
@@ -39,42 +32,12 @@ test('each segment moves by its first keyframe\'s ease', () => {
   const mid: Crop = { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }
   // Linear zoom into the center, hold there, then cut to the top-left quadrant at 3s. The last keyframe's ease is
   // unused.
-  const keys: Key[] = [{ t: 0, crop: FULL, ease: 'linear' }, { t: 2, crop: mid, ease: 'hold' }, { t: 3, crop: TOP_LEFT, ease: 'in' }]
+  const keys: Key[] = [{ t: 0, value: FULL, ease: 'linear' }, { t: 2, value: mid, ease: 'hold' }, { t: 3, value: TOP_LEFT, ease: 'in' }]
   expect(r4(cropAt(keys, 1))).toEqual({ x: 0.1464, y: 0.1464, w: 0.7071, h: 0.7071 })
   expect(cropAt(keys, 2)).toEqual(mid)
   expect(cropAt(keys, 2.99)).toEqual(mid)
   expect(cropAt(keys, 3)).toEqual(TOP_LEFT)
   expect(cropAt(keys, 4)).toEqual(TOP_LEFT)
-})
-
-test('segmentAt: the segment the playhead is in; at a keyframe, the one leaving it', () => {
-  const times = [0, 2, 3]
-  expect([-1, 0, 1, 2 - KEY_EPS / 2, 2, 2.5, 3, 4].map(t => segmentAt(times, t))).toEqual([0, 0, 0, 1, 1, 1, 1, 1])
-  expect([segmentAt([], 1), segmentAt([1], 1)]).toEqual([-1, -1])
-})
-
-test('setEase sets one segment\'s ease', () => {
-  expect(setEase(zoom('smooth'), 0, 'hold')).toEqual([{ t: 0, crop: FULL, ease: 'hold' }, { t: 2, crop: TOP_LEFT, ease: 'smooth' }])
-})
-
-test('setKey inserts in time order, or replaces the crop of the keyframe at that time', () => {
-  const a: Key = { t: 0, crop: FULL, ease: 'linear' }
-  const b: Key = { t: 2, crop: TOP_LEFT, ease: 'out' }
-  const mid: Crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }
-  // Splitting a segment: both halves keep its ease.
-  expect(setKey([a, b], 1, mid)).toEqual([a, { t: 1, crop: mid, ease: 'linear' }, b])
-  // Within `KEY_EPS` of an existing keyframe: that one, keeping its time and ease.
-  expect(setKey([a, b], 2 - KEY_EPS / 2, mid)).toEqual([a, { t: 2, crop: mid, ease: 'out' }])
-  // Past either end: the nearest segment's ease (not the last keyframe's own, which no segment used).
-  expect(setKey([a, b], 3, mid)).toEqual([a, b, { t: 3, crop: mid, ease: 'linear' }])
-  expect(setKey([b], -1, mid)).toEqual([{ t: -1, crop: mid, ease: 'out' }, b])
-  expect(setKey([], 1, mid)).toEqual([{ t: 1, crop: mid, ease: 'smooth' }])
-})
-
-test('reshape keeps center and area, fitting the frame', () => {
-  expect(r4(reshape({ x: 0.25, y: 0.25, w: 0.5, h: 0.5 }, 2))).toEqual({ x: 0.1464, y: 0.3232, w: 0.7071, h: 0.3536 })
-  // The full frame at 2:1 would overflow: shrunk to fit, then centered.
-  expect(r4(reshape(FULL, 2))).toEqual({ x: 0, y: 0.25, w: 1, h: 0.5 })
 })
 
 type Quads = { red: number, lime: number, blue: number, white: number }
@@ -179,20 +142,20 @@ const motion = (page: Page) => page.locator('.motion-row')
 
 test('keyframed zoom: each frame shows the interpolated crop', async ({ page }) => {
   await zoomToTopLeft(page, 'quads.mp4', 1.9)
-  await expect(page.locator('.key-mark')).toHaveCount(2)
+  await expect(page.locator('.tk-kf-mark')).toHaveCount(2)
   await expect(page.getByRole('button', { name: 'Keyframe at 0:00.00' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Keyframe at 0:01.90' })).toBeVisible()
-  await expect(motion(page).getByRole('radio', { name: 'Smooth' })).toHaveAttribute('aria-checked', 'true')
+  await expect(motion(page).getByRole('radio', { name: 'Smooth' })).toBeChecked()
   // One stretch: no need to say which, or tint it.
-  await expect(motion(page).locator('.seg-span')).toHaveCount(0)
-  await expect(page.locator('.key-seg')).toHaveCount(0)
+  await expect(motion(page).locator('.tk-kf-span')).toHaveCount(0)
+  await expect(page.locator('.tk-kf-seg')).toHaveCount(0)
   await expect(page.locator('.plan .frames')).toHaveText('480×270 · 30 frames · 2.00s')
 
   const path = await makeGif(page, 'keyframes-quads.mp4')
   const gif = parseGif(new Uint8Array(await readFile(path)))
   expect({ width: gif.width, height: gif.height, frames: gif.frames.length }).toEqual({ width: 480, height: 270, frames: 30 })
   // 15fps: frame n samples t = n / 15.
-  expectFrames(path, [{ t: 0, crop: FULL, ease: 'smooth' }, { t: 1.9, crop: TOP_LEFT, ease: 'smooth' }], QUADS, [0, 8, 15, 22, 29])
+  expectFrames(path, [{ t: 0, value: FULL, ease: 'smooth' }, { t: 1.9, value: TOP_LEFT, ease: 'smooth' }], QUADS, [0, 8, 15, 22, 29])
 })
 
 test('each stretch between keyframes has its own ease, set at the playhead', async ({ page }) => {
@@ -201,30 +164,41 @@ test('each stretch between keyframes has its own ease, set at the playhead', asy
   await seek(page, 1)
   await page.getByRole('button', { name: '◇ Add keyframe' }).click()
   await seek(page, 1.4)
-  await expect(motion(page).locator('.seg-span')).toHaveText('0:01.00–0:01.90')
+  await expect(motion(page).locator('.tk-kf-span')).toHaveText('0:01.00–0:01.90')
   await motion(page).getByRole('radio', { name: 'Hold' }).click()
-  await expect(motion(page).getByRole('radio', { name: 'Hold' })).toHaveAttribute('aria-checked', 'true')
+  await expect(motion(page).getByRole('radio', { name: 'Hold' })).toBeChecked()
   // The tint spans the playhead's stretch: from the 1s diamond to the 1.9s one.
   const center = async (name: string) => {
     const b = (await page.getByRole('button', { name }).boundingBox())!
     return b.x + b.width / 2
   }
-  const tint = (await page.locator('.key-seg').boundingBox())!
+  const tint = (await page.locator('.tk-kf-seg').boundingBox())!
   expect(tint.x).toBeCloseTo(await center('Keyframe at 0:01.00'), 0)
   expect(tint.x + tint.width).toBeCloseTo(await center('Keyframe at 0:01.90'), 0)
 
   // The first stretch is still smooth, and at a keyframe the picker shows the stretch leaving it.
   await seek(page, 0.5)
-  await expect(motion(page).locator('.seg-span')).toHaveText('0:00.00–0:01.00')
-  await expect(motion(page).getByRole('radio', { name: 'Smooth' })).toHaveAttribute('aria-checked', 'true')
+  await expect(motion(page).locator('.tk-kf-span')).toHaveText('0:00.00–0:01.00')
+  await expect(motion(page).getByRole('radio', { name: 'Smooth' })).toBeChecked()
   await page.getByRole('button', { name: 'Keyframe at 0:01.00' }).dispatchEvent('pointerdown')
-  await expect(motion(page).locator('.seg-span')).toHaveText('0:01.00–0:01.90')
-  await expect(motion(page).getByRole('radio', { name: 'Hold' })).toHaveAttribute('aria-checked', 'true')
+  await expect(motion(page).locator('.tk-kf-span')).toHaveText('0:01.00–0:01.90')
+  await expect(motion(page).getByRole('radio', { name: 'Hold' })).toBeChecked()
 
   const path = await makeGif(page, 'keyframes-hold')
-  const zoom: Key[] = [{ t: 0, crop: FULL, ease: 'smooth' }, { t: 1.9, crop: TOP_LEFT, ease: 'smooth' }]
-  const keys: Key[] = [{ ...zoom[0] }, { t: 1, crop: cropAt(zoom, 1), ease: 'hold' }, zoom[1]]
+  const zoom: Key[] = [{ t: 0, value: FULL, ease: 'smooth' }, { t: 1.9, value: TOP_LEFT, ease: 'smooth' }]
+  const keys: Key[] = [{ ...zoom[0] }, { t: 1, value: cropAt(zoom, 1), ease: 'hold' }, zoom[1]]
   expectFrames(path, keys, QUADS, [0, 8, 15, 22, 28, 29])
+})
+
+test('with an ease just picked (its radio focused), shortcuts still work', async ({ page }) => {
+  await zoomToTopLeft(page, 'quads.mp4', 1.9)
+  const linear = motion(page).getByRole('radio', { name: 'Linear' })
+  await linear.click()
+  await expect(linear).toBeFocused()
+  await seek(page, 1)
+  await page.keyboard.press('k')
+  await expect(page.locator('.tk-kf-mark')).toHaveCount(3)
+  await expect(page.getByRole('button', { name: 'Keyframe at 0:01.00' })).toBeVisible()
 })
 
 test('keyframed zoom on a rotated video crops what the preview shows', async ({ page }) => {
