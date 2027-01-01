@@ -12,7 +12,7 @@ import Tooltip, { Tip } from './components/Tooltip'
 import ThemeToggle from './components/ThemeToggle'
 import { copies, encodeBitrate, estimateSize, extractAudio, probeMedia, type AudioFormat, type AudioResult, type MediaInfo } from './lib/audio'
 import type { Dither } from './lib/dither'
-import { encodeGif, type EncodeOptions, type EncodeResult } from './lib/encode'
+import { encodeGif, type EncodeOptions, type EncodeResult, type Phase } from './lib/encode'
 import { fmtBytes, fmtTime } from './lib/format'
 import { centeredCrop, cropPx, FULL, outputSize, type Crop } from './lib/geometry'
 import { cropAt, keyAt, removeKey, reshape, setKey, widest, type Key } from './lib/keyframes'
@@ -33,6 +33,7 @@ const SIZES: Option<number>[] = [
   ...[240, 320, 480, 640, 800].map(v => ({ value: v, label: v })),
   { value: 0, label: 'Full' },
 ]
+const PHASES: Record<Phase, string> = { decode: 'Decoding', sample: 'Picking colors', encode: 'Encoding' }
 const FPS: Option<number>[] = [10, 12, 15, 20, 25, 30, 50].map(v => ({ value: v, label: v }))
 const SPEEDS: Option<number>[] = [0.5, 1, 1.5, 2, 3, 4].map(v => ({ value: v, label: `${v}×` }))
 const COLORS: Option<number>[] = [32, 64, 128, 256].map(v => ({ value: v, label: v }))
@@ -424,8 +425,8 @@ export default function App() {
       const made = { key: outKey(it, mode, s), name: outName(it, mode, s) }
       let out: Out
       if (mode === 'gif') {
-        const j = encodeGif(it.file, gifOptions(s, from, to, it), (phase, done, total) =>
-          report(`${phase === 'decode' ? 'Decoding' : 'Encoding'} ${done}/${total}`, total ? (phase === 'decode' ? 0 : 0.5) + done / total / 2 : 0))
+        const j = encodeGif(it.file, gifOptions(s, from, to, it), (phase, done, total, frac) =>
+          report(`${PHASES[phase]} ${done}/${total}`, frac))
         job.current = j
         const r = await j.result
         const gif = out = { ...r, ...made, url: URL.createObjectURL(r.blob) }

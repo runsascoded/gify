@@ -44,3 +44,9 @@ fi
 [ -f "$out/tones.m4a" ] || ff -f lavfi -i "sine=f=330:r=48000:d=5" -f lavfi -i "sine=f=550:r=48000:d=5" \
   -filter_complex "[0][1]amerge=inputs=2[a]" -map "[a]" -c:a aac -b:a 128k "$out/tones.m4a"
 [ -f "$out/tone.mp3" ] || ff -f lavfi -i "sine=f=880:r=44100:d=3" -c:a libmp3lame -b:a 128k -ac 1 "$out/tone.mp3"
+
+# 24s mono AAC: 440Hz for 10s, then 2kHz. Long enough that the spectrogram sketches it before the full pass; the switch
+# isn't midway between two sketch columns, so the sketch misplaces it; at −26 dBFS, under the spectrogram's −20 dB ceiling,
+# so only the tone's own band is brightest.
+[ -f "$out/steps.m4a" ] || ff -f lavfi -i "aevalsrc='0.05*sin(2*PI*if(lt(t,10),440,2000)*t)':s=48000:d=24" \
+  -c:a aac -b:a 96k "$out/steps.m4a"

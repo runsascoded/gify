@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { ALL_FORMATS, BlobSource, Input, VideoSampleSink, type InputVideoTrack } from 'mediabunny'
+import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input, VideoSampleSink, type InputVideoTrack } from 'mediabunny'
 import { GIFEncoder, quantize } from 'gifenc'
 import { PaletteMapper } from './dither'
 import type { EncodeOptions, EncodeRequest, Phase, WorkerMsg } from './encode'
@@ -9,9 +9,11 @@ import { frameDelays, frameOrder, sampleTimes } from './timing'
 
 declare const self: DedicatedWorkerGlobalScope
 
-// Decoded RGBA frames are kept for the second (mapping) pass while they fit in this budget; past it,
-// the video is decoded a second time instead, trading time for memory (which phones have less of).
+// Decoded RGBA frames are kept for the second (mapping) pass while they fit in this budget, and the palette is sampled
+// from all of them. Past it, the palette is sampled from `PALETTE_FRAMES` frames spread over the range (decoded first),
+// and the second pass decodes the video.
 const FRAME_CACHE_BYTES = 192 << 20
+const PALETTE_FRAMES = 32
 // Pixels sampled (evenly across frames) to build the global palette.
 const PALETTE_SAMPLES = 1 << 20
 // Size estimates encode this many runs of this many consecutive output frames, spread over the trim range.
@@ -55,6 +57,26 @@ async function open(file: File, opts: EncodeOptions) {
 }
 
 type Frame = Awaited<ReturnType<typeof open>>['frames'][number]
+
+/**
+ * `PALETTE_FRAMES` of `frames`, spread evenly, to sample the palette from without decoding every frame. Each moves to
+ * the keyframe at or before it, if that's in range and not already taken: a keyframe decodes alone, while another frame
+ * needs every frame back to its keyframe. Phone video has a keyframe every second or two, so a long clip's palette
+ * costs a few dozen decodes; at worst (few keyframes), about one pass over the range.
+ */
+async function paletteFrames(track: InputVideoTrack, frames: Frame[]): Promise<Frame[]> {
+  const packets = new EncodedPacketSink(track)
+  const n = frames.length
+  const k = Math.min(n, PALETTE_FRAMES)
+  const picked = new Map<number, Frame>()
+  for (let i = 0; i < k; i++) {
+    const f = frames[Math.floor((i + 0.5) * n / k)]
+    const key = await packets.getKeyPacket(f.time, { metadataOnly: true })
+    const time = key && key.timestamp >= frames[0].time && !picked.has(key.timestamp) ? key.timestamp : f.time
+    picked.set(time, { ...f, time })
+  }
+  return [...picked.values()].sort((a, b) => a.time - b.time)
+}
 
 /** Collects `~PALETTE_SAMPLES` pixels, evenly across `n` frames of `px` pixels, for building the palette. */
 function paletteSampler(px: number, n: number) {
@@ -111,39 +133,44 @@ async function encode(file: File, opts: EncodeOptions) {
   const { track, width, height, frames } = await open(file, opts)
   const n = frames.length
   const px = width * height
-  const decode = (phase: Phase) => decodeFrames(track, frames, width, height, phase)
+  /** Progress through `phase`, as `[from, to]` of the whole job. */
+  const progress = (phase: Phase, from: number, to: number) => (done: number, total: number) =>
+    post({ type: 'progress', phase, done, total, frac: from + (to - from) * done / total })
 
-  // Pass 1: decode, sample pixels for the palette, and cache frames if they fit.
-  const sampler = paletteSampler(px, n)
+  // Pass 1: the palette, from every frame if they all fit in memory (keeping them for pass 2), else from a sample.
   const cache: Uint8ClampedArray[] | null = px * 4 * n <= FRAME_CACHE_BYTES ? [] : null
-  let f = 0
-  for await (const rgba of decode('decode')) {
+  const sample = cache ? frames : await paletteFrames(track, frames)
+  const sampler = paletteSampler(px, sample.length)
+  let sampled = 0
+  for await (const rgba of decodeFrames(track, sample, width, height, cache ? progress('decode', 0, 0.5) : progress('sample', 0, 0.1))) {
     sampler.add(rgba)
     cache?.push(rgba)
-    f++
+    sampled++
   }
-  if (f === 0) throw new Error('No frames decoded in the selected range')
+  if (sampled === 0) throw new Error('No frames decoded in the selected range')
   const t1 = performance.now()
 
   const palette = sampler.palette(opts.colors)
   const t2 = performance.now()
   const mapper = new PaletteMapper(palette, width)
+  const { gif, write } = gifWriter(width, height, palette, opts.loop)
+  // Delays round cumulatively, so the first `f` of `n` frames' delays are `f` frames' delays.
+  const forward = frameDelays(n, opts.fps)
+  const onEncode = cache ? progress('encode', 0.5, 1) : progress('encode', 0.1, 1)
+
+  // Pass 2: map each frame to the palette. Forward output streams straight into the encoder; reverse and bounce keep
+  // the (1 byte/px) indexed frames, then write them in order.
+  const indexed: Uint8Array[] = []
+  let f = 0
+  for await (const rgba of cache ?? decodeFrames(track, frames, width, height, null)) {
+    const idx = mapper.map(rgba, opts.dither, opts.lossy, new Uint8Array(px))
+    if (opts.direction === 'forward') write(idx, forward[f])
+    else indexed.push(idx)
+    onEncode(++f, cache?.length ?? n)
+  }
   const order = frameOrder(f, opts.direction)
   const delays = frameDelays(order.length, opts.fps)
-  const { gif, write } = gifWriter(width, height, palette, opts.loop)
-  let written = 0
-
-  // Pass 2: map each frame to the palette. Forward output streams straight into the encoder; reverse
-  // and bounce keep the (1 byte/px) indexed frames, then write them in order.
-  const indexed: Uint8Array[] = []
-  let mapped = 0
-  for await (const rgba of cache ?? decode('encode')) {
-    const idx = mapper.map(rgba, opts.dither, opts.lossy, new Uint8Array(px))
-    if (opts.direction === 'forward') write(idx, delays[written++])
-    else indexed.push(idx)
-    post({ type: 'progress', phase: 'encode', done: ++mapped, total: f })
-  }
-  if (opts.direction !== 'forward') for (const i of order) write(indexed[i], delays[written++])
+  if (opts.direction !== 'forward') order.forEach((i, k) => write(indexed[i], delays[k]))
 
   gif.finish()
   const bytes = gif.bytes()
@@ -204,8 +231,8 @@ async function* decodeFrames(
   frames: Frame[],
   width: number,
   height: number,
-  /** Report decode progress as this phase, or not at all. */
-  phase: Phase | null,
+  /** Called after each frame decodes (`done` of `total`). */
+  onFrame: ((done: number, total: number) => void) | null,
 ): AsyncGenerator<Uint8ClampedArray> {
   const sink = new VideoSampleSink(track)
   const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })!
@@ -222,7 +249,7 @@ async function* decodeFrames(
       last = ctx.getImageData(0, 0, width, height).data
     }
     done++
-    if (phase === 'decode') post({ type: 'progress', phase, done, total: frames.length })
+    onFrame?.(done, frames.length)
     // A timestamp before the first frame yields null; repeat the previous frame (if any) to keep timing.
     if (last) yield last
   }

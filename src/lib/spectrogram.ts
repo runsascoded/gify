@@ -59,22 +59,65 @@ function bands(rows: number, sampleRate: number): ({ lo: number, hi: number } | 
 }
 
 /**
- * Streaming short-time spectra: `cols` columns, evenly spaced over `[0, duration)` seconds, each the level (dBFS)
- * of `rows` log-spaced frequency bands, lowest first, in an `N`-sample Hann window centered on the column's time.
- * `push` mono samples in order, starting at sample `first` (from the stream's first timestamp); columns are
- * reported as they're completed.
+ * The level (dBFS) of `rows` log-spaced frequency bands, lowest first, in an `N`-sample window of mono audio
+ * (Hann-windowed here).
  */
-export class Spectra {
-  readonly cols: number
+export class Levels {
   readonly rows: number
-  private readonly rate: number
-  private readonly duration: number
   private readonly win: Float32Array
   private readonly winSum: number
   private readonly bands: ReturnType<typeof bands>
   private readonly re = new Float32Array(N)
   private readonly im = new Float32Array(N)
   private readonly power = new Float32Array(N / 2 + 1)
+
+  constructor(rows: number, sampleRate: number) {
+    this.rows = rows
+    this.win = Float32Array.from({ length: N }, (_, i) => 0.5 - 0.5 * cos(2 * PI * i / N))
+    this.winSum = this.win.reduce((s, w) => s + w, 0)
+    this.bands = bands(rows, sampleRate)
+  }
+
+  /** Levels of the window whose `i`th sample is `sample(i)`. */
+  of(sample: (i: number) => number): Float32Array {
+    const { re, im, power, win } = this
+    for (let i = 0; i < N; i++) {
+      re[i] = sample(i) * win[i]
+      im[i] = 0
+    }
+    fft(re, im)
+    // Amplitude scaled so a full-scale sine reads 1 (0 dB) at its bin.
+    const scale = 2 / this.winSum
+    for (let b = 0; b <= N / 2; b++) power[b] = (re[b] * re[b] + im[b] * im[b]) * scale * scale
+    const db = new Float32Array(this.rows)
+    this.bands.forEach((band, r) => {
+      let p: number
+      if ('at' in band) {
+        const b0 = min(floor(band.at), N / 2 - 1)
+        const t = band.at - b0
+        p = power[b0] * (1 - t) + power[b0 + 1] * t
+      } else {
+        // Sum: a band's level is the total power in it, so a tone reads the same in narrow and wide bands.
+        p = 0
+        for (let b = band.lo; b <= min(band.hi, N / 2); b++) p += power[b]
+      }
+      db[r] = 10 * log10(max(p, 1e-20))
+    })
+    return db
+  }
+}
+
+/**
+ * Streaming short-time spectra: `cols` columns, evenly spaced over `[0, duration)` seconds, each the `Levels` of an
+ * `N`-sample window centered on the column's time. `push` mono samples in order, starting at sample `first` (from the
+ * stream's first timestamp); columns are reported as they're completed.
+ */
+export class Spectra {
+  readonly cols: number
+  readonly rows: number
+  private readonly rate: number
+  private readonly duration: number
+  private readonly levels: Levels
   private buf = new Float32Array(4 * N)
   /** Sample index of `buf[0]`. */
   private bufStart = 0
@@ -86,9 +129,7 @@ export class Spectra {
     this.rows = rows
     this.rate = sampleRate
     this.duration = duration
-    this.win = Float32Array.from({ length: N }, (_, i) => 0.5 - 0.5 * cos(2 * PI * i / N))
-    this.winSum = this.win.reduce((s, w) => s + w, 0)
-    this.bands = bands(rows, sampleRate)
+    this.levels = new Levels(rows, sampleRate)
   }
 
   /** First sample index of column `c`'s window. */
@@ -114,31 +155,10 @@ export class Spectra {
   }
 
   private column(from: number): Float32Array {
-    const { re, im, power, win } = this
-    for (let i = 0; i < N; i++) {
+    return this.levels.of(i => {
       const k = from + i - this.bufStart
-      re[i] = k >= 0 && k < this.bufLen ? this.buf[k] * win[i] : 0
-      im[i] = 0
-    }
-    fft(re, im)
-    // Amplitude scaled so a full-scale sine reads 1 (0 dB) at its bin.
-    const scale = 2 / this.winSum
-    for (let b = 0; b <= N / 2; b++) power[b] = (re[b] * re[b] + im[b] * im[b]) * scale * scale
-    const db = new Float32Array(this.rows)
-    this.bands.forEach((band, r) => {
-      let p: number
-      if ('at' in band) {
-        const b0 = min(floor(band.at), N / 2 - 1)
-        const t = band.at - b0
-        p = power[b0] * (1 - t) + power[b0 + 1] * t
-      } else {
-        // Sum: a band's level is the total power in it, so a tone reads the same in narrow and wide bands.
-        p = 0
-        for (let b = band.lo; b <= min(band.hi, N / 2); b++) p += power[b]
-      }
-      db[r] = 10 * log10(max(p, 1e-20))
+      return k >= 0 && k < this.bufLen ? this.buf[k] : 0
     })
-    return db
   }
 
   private append(samples: Float32Array) {
@@ -159,6 +179,16 @@ export class Spectra {
     this.bufStart += drop
     this.bufLen -= drop
   }
+}
+
+/** Slot order for filling `n` (a power of 2) slots coarse to fine: 0, n/2, n/4, 3n/4, … (bit-reversed indices). */
+export function coarseToFine(n: number): number[] {
+  const bits = Math.log2(n)
+  return Array.from({ length: n }, (_, i) => {
+    let r = 0
+    for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b)
+    return r
+  })
 }
 
 /** Magma-like colormap stops (black → purple → red-orange → pale yellow), for 0…1. */

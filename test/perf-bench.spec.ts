@@ -22,12 +22,15 @@ test('perf: spectrogram, audio copy, GIF', async ({ page }) => {
   console.log(`audio: ${await meta.innerText()}`)
 
   await page.getByRole('radio', { name: 'GIF', exact: true }).click()
-  await page.getByRole('slider', { name: 'Trim end' }).focus()
-  // Trim to the first 10s: Home puts the end at start + minimum, then Shift+→ adds seconds.
-  await page.keyboard.press('Home')
-  for (let i = 0; i < 10; i++) await page.keyboard.press('Shift+ArrowRight')
-  await page.getByRole('button', { name: 'Make GIF' }).click()
   const elapsed = page.locator('.result .elapsed')
-  await expect(elapsed).toBeVisible({ timeout: 300_000 })
-  console.log(`gif: ${await meta.innerText()} ${await elapsed.getAttribute('data-timing')}`)
+  // 10s (150 frames of 480×270: they fit the frame cache) and 30s (450 frames: they don't). Home puts the end at start +
+  // minimum, then each Shift+→ adds a second.
+  for (const secs of [10, 30]) {
+    await page.getByRole('slider', { name: 'Trim end' }).focus()
+    await page.keyboard.press('Home')
+    for (let i = 0; i < secs; i++) await page.keyboard.press('Shift+ArrowRight')
+    await page.getByRole('button', { name: 'Make GIF' }).click()
+    await expect(page.locator('.result:not(.stale) .elapsed')).toBeVisible({ timeout: 300_000 })
+    console.log(`gif ${secs}s: ${await meta.innerText()} ${await elapsed.getAttribute('data-timing')}`)
+  }
 })

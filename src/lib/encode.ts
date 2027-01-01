@@ -26,7 +26,9 @@ export type EncodeOptions = {
 /** Make the GIF, or (`estimate`) just estimate its size. */
 export type EncodeRequest = { file: File, opts: EncodeOptions, estimate?: boolean }
 
-export type Phase = 'decode' | 'encode'
+/** Decoding every frame (to sample the palette, and keep for encoding); decoding a sample of them (for the palette,
+ * when they don't all fit in memory); mapping frames to the palette and encoding them (decoding them, if not kept). */
+export type Phase = 'decode' | 'sample' | 'encode'
 
 export type EncodeResult = {
   blob: Blob
@@ -40,12 +42,12 @@ export type EncodeResult = {
   timing: Timing
 }
 
-/** Where the time went, in ms: the first pass (decode; palette sampling), building the palette, and the second (mapping and
- * encoding; decoding again unless the frames were `cached`). */
+/** Where the time went, in ms: the first pass (decoding every frame if they're `cached`, else a sample), building the
+ * palette, and the second (mapping and encoding; decoding too unless `cached`). */
 export type Timing = { decode: number, palette: number, encode: number, cached: boolean }
 
 export type WorkerMsg =
-  | { type: 'progress', phase: Phase, done: number, total: number }
+  | { type: 'progress', phase: Phase, done: number, total: number, frac: number }
   | { type: 'done', bytes: ArrayBuffer, width: number, height: number, frames: number, duration: number, timing: Timing }
   | { type: 'estimate', bytes: number }
   | { type: 'error', message: string }
@@ -58,7 +60,8 @@ export type EncodeJob = {
 export function encodeGif(
   file: File,
   opts: EncodeOptions,
-  onProgress: (phase: Phase, done: number, total: number) => void,
+  /** `frac`: of the whole job. */
+  onProgress: (phase: Phase, done: number, total: number, frac: number) => void,
 ): EncodeJob {
   const worker = new Worker(new URL('./encode.worker.ts', import.meta.url), { type: 'module' })
   const t0 = performance.now()
@@ -68,7 +71,7 @@ export function encodeGif(
     worker.onmessage = ({ data }: MessageEvent<WorkerMsg>) => {
       switch (data.type) {
         case 'progress':
-          onProgress(data.phase, data.done, data.total)
+          onProgress(data.phase, data.done, data.total, data.frac)
           break
         case 'done': {
           const { bytes, width, height, frames, duration, timing } = data

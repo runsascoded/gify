@@ -198,10 +198,44 @@ test('audio files: no GIF mode; trim and extract (AAC copied as-is, MP3 re-encod
   await page.getByRole('button', { name: 'Make and download tone.m4a' }).click()
   const mp3Path = `${OUT}/file-tone.m4a`
   await (await mp3).saveAs(mp3Path)
-  // 3.040s, not the MP3's 3.000s: mediabunny doesn't read LAME's gapless header, so the encoder's delay (1105 samples)
-  // and end padding come along, and AAC rounds up to whole 1024-sample frames.
+  // 3.040s, not 3.000s: the tone starts on the first sample (the MP3's encoder delay is trimmed), but the file runs 1779
+  // samples (40 ms) past its end: the MP3's end padding and the AAC encoder's aren't trimmed.
   expect(probe(mp3Path)).toEqual({ codec: 'aac', channels: 1, sampleRate: 44100, duration: '3.040' })
   expect(frequencies(mp3Path)).toEqual([880, 880])
+})
+
+test('a long file\'s spectrogram: sketched first, then every column from the full pass', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('input[type=file]').setInputFiles(`${FIXTURES}/steps.m4a`)
+  const canvas = page.locator('.tk-kf canvas.spectrogram[data-done]')
+  await expect(canvas).toBeVisible()
+  // Each column's brightest band (as a frequency, rounded to 440 or 2000 if within 3%), run-length encoded. The tone
+  // switches at 10s of 24; columns whose 2048-sample (at 48 kHz) windows straddle that hold both tones.
+  const runs = await canvas.evaluate((c: HTMLCanvasElement) => {
+    const { data, width, height } = c.getContext('2d')!.getImageData(0, 0, c.width, c.height)
+    const runs: { f: number | string, from: number, to: number }[] = []
+    for (let x = 0; x < width; x++) {
+      let best = 0
+      let row = 0
+      for (let y = 0; y < height; y++) {
+        const i = (y * width + x) * 4
+        const l = data[i] + data[i + 1] + data[i + 2]
+        if (l > best) [best, row] = [l, height - 1 - y]
+      }
+      const hz = 50 * 320 ** ((row + 0.5) / height)
+      const f = [440, 2000].find(t => Math.abs(hz / t - 1) < 0.03) ?? Math.round(hz)
+      const g = Math.abs((x + 0.5) / width * 24 - 10) < 1024 / 48000 ? 'either' : f
+      const last = runs.at(-1)
+      if (last && last.f === g) last.to = x
+      else runs.push({ f: g, from: x, to: x })
+    }
+    return runs
+  })
+  expect(runs).toEqual([
+    { f: 440, from: 0, to: 425 },
+    { f: 'either', from: 426, to: 427 },
+    { f: 2000, from: 428, to: 1023 },
+  ])
 })
 
 test("spectrograms are kept per file: switching back shows the finished one, without computing it again", async ({ page }) => {

@@ -1,6 +1,7 @@
+import { spawnSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
 import type { Gif } from './gif'
-import { makeGif } from './helpers'
+import { FIXTURES, makeGif, OUT } from './helpers'
 
 /** The parts of a GIF's structure these tests pin down. */
 function summarize(g: Gif) {
@@ -49,4 +50,25 @@ test('square crop, 2× speed', async ({ page }) => {
   ])
   // Centered 720x720 crop → 480x480; 6s of source at 2× = 3s = 75 frames of 4cs.
   expect(summarize(gif)).toEqual({ width: 480, height: 480, loop: 0, delays: cycle([4], 75), ...structure })
+})
+
+/** Mean PSNR (dB, 1 decimal) of a GIF's frames against the source's at `fps`, scaled to the GIF's size. */
+function psnr(gif: string, src: string, fps: number, width: number, height: number): number {
+  const { stderr } = spawnSync('ffmpeg', [
+    '-v', 'info', '-nostats', '-i', gif, '-i', src, '-lavfi',
+    `[0:v]setpts=N/${fps}/TB[g];[1:v]fps=${fps},scale=${width}:${height},setpts=N/${fps}/TB[r];[g][r]psnr`, '-f', 'null', '-',
+  ], { encoding: 'utf8' })
+  const m = stderr.match(/PSNR .* average:([\d.]+)/)
+  if (!m) throw new Error(`No PSNR in ffmpeg output:\n${stderr}`)
+  return Math.round(Number(m[1]) * 10) / 10
+}
+
+test('full size: too many frames to keep, so the palette comes from a sample, and the video decodes once', async ({ page }) => {
+  const gif = await makeGif(page, 'h264-full', 'h264-landscape.mp4', [['Size', 'Full']])
+  // 90 frames of 1280×720 RGBA (332 MB) is past the 192 MB frame cache.
+  expect(summarize(gif)).toEqual({ width: 1280, height: 720, loop: 0, delays: cycle([7, 6, 7], 90), ...structure })
+  const timing = JSON.parse(await page.locator('.result .elapsed').getAttribute('data-timing') ?? 'null') as { cached: boolean }
+  expect(timing.cached).toBe(false)
+  // As close to the source as with a palette from every frame (22.2 dB, when this clip's frames were all decoded first).
+  expect(psnr(`${OUT}/h264-full.gif`, `${FIXTURES}/h264-landscape.mp4`, 15, 1280, 720)).toBeGreaterThanOrEqual(22)
 })
