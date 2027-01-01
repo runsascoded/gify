@@ -107,6 +107,7 @@ function gifWriter(width: number, height: number, palette: number[][], loop: boo
 }
 
 async function encode(file: File, opts: EncodeOptions) {
+  const t0 = performance.now()
   const { track, width, height, frames } = await open(file, opts)
   const n = frames.length
   const px = width * height
@@ -122,8 +123,10 @@ async function encode(file: File, opts: EncodeOptions) {
     f++
   }
   if (f === 0) throw new Error('No frames decoded in the selected range')
+  const t1 = performance.now()
 
   const palette = sampler.palette(opts.colors)
+  const t2 = performance.now()
   const mapper = new PaletteMapper(palette, width)
   const order = frameOrder(f, opts.direction)
   const delays = frameDelays(order.length, opts.fps)
@@ -145,7 +148,8 @@ async function encode(file: File, opts: EncodeOptions) {
   gif.finish()
   const bytes = gif.bytes()
   const duration = delays.reduce((a, b) => a + b, 0) * 10
-  post({ type: 'done', bytes: bytes.buffer as ArrayBuffer, width, height, frames: order.length, duration }, [bytes.buffer as ArrayBuffer])
+  const timing = { decode: t1 - t0, palette: t2 - t1, encode: performance.now() - t2, cached: !!cache }
+  post({ type: 'done', bytes: bytes.buffer as ArrayBuffer, width, height, frames: order.length, duration, timing }, [bytes.buffer as ArrayBuffer])
 }
 
 /**

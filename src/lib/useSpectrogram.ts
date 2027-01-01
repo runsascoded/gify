@@ -4,7 +4,7 @@ import type { SpectrogramMsg, SpectrogramRequest } from './spectrogram.worker'
 export const COLS = 1024
 export const ROWS = 96
 
-export type SpectrogramImage = { rgba: Uint8ClampedArray, cols: number, rows: number, done: boolean }
+export type SpectrogramImage = { rgba: Uint8ClampedArray, cols: number, rows: number, done: boolean, ms: number }
 
 /**
  * The audio track's spectrogram, across the whole video (`duration` seconds, matching the trim bar), computed in a
@@ -17,7 +17,7 @@ export function useSpectrogram(file: File | null, duration: number | null, enabl
     if (!file || !duration || !enabled || have) return
     const worker = new Worker(new URL('./spectrogram.worker.ts', import.meta.url), { type: 'module' })
     worker.onmessage = ({ data }: MessageEvent<SpectrogramMsg>) => {
-      if (data.type === 'image') setState({ file, image: { rgba: data.rgba, cols: COLS, rows: ROWS, done: data.done } })
+      if (data.type === 'image') setState({ file, image: { rgba: data.rgba, cols: COLS, rows: ROWS, done: data.done, ms: data.ms } })
       else if (data.type === 'error') console.warn('Spectrogram failed:', data.message)
       if (data.type !== 'image' || data.done) worker.terminate()
     }

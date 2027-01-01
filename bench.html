@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GIF — read / decode benchmark</title>
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <style>
+      :root { color-scheme: dark; --bg: #0d1117; --fg: #e6edf3; --mute: #8b949e; --border: #30363d; --accent: #58a6ff }
+      body { background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; margin: 0 auto; padding: 1rem; max-width: 720px }
+      h1 { font-size: 1.2rem; margin: 0 0 .5rem }
+      p { color: var(--mute); margin: .25rem 0 1rem }
+      button, label.pick { background: #161b22; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: .5rem .9rem; font: inherit; cursor: pointer }
+      button.primary, label.pick { background: var(--accent); color: #0d1117; border-color: var(--accent); font-weight: 600 }
+      button:disabled { opacity: .5 }
+      .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .5rem 0 }
+      table { border-collapse: collapse; width: 100%; font: 13px/1.4 ui-monospace, monospace; margin-top: .75rem }
+      td { border-top: 1px solid var(--border); padding: .3rem .4rem; vertical-align: top }
+      td:first-child { color: var(--mute); width: 45% }
+      #file { font: 13px ui-monospace, monospace; color: var(--mute) }
+    </style>
+  </head>
+  <body>
+    <h1>Read / decode benchmark</h1>
+    <p>Pick the same kind of video that's slow in the app. Times how this browser reads the file (small random reads, big sequential ones), demuxes it, and decodes its audio and video. Nothing leaves the device.</p>
+    <div class="row">
+      <label class="pick">Choose video<input id="input" type="file" accept="video/*,audio/*" hidden /></label>
+      <button id="full" disabled>+ Read whole file</button>
+      <button id="copy" disabled>Copy results</button>
+    </div>
+    <div id="file"></div>
+    <table><tbody id="out"></tbody></table>
+    <script type="module" src="/src/bench.ts"></script>
+  </body>
+</html>

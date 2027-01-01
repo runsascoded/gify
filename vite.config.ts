@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react'
 import { proxyMedia } from './server/gphotos-media'
 
 /** Static pages Cloudflare Pages serves without the `.html` (`public/privacy.html` at `/privacy`). */
-const PAGES = ['/privacy']
+const PAGES = ['/privacy', '/bench']
 
 /** The Pages Functions under functions/api, and Pages' extensionless URLs, for the dev and preview servers. */
 function api(): Plugin {
@@ -34,6 +34,10 @@ export default defineConfig({
   plugins: [react(), api()],
   worker: {
     format: 'es',
+  },
+  build: {
+    // `bench.html`: a read / decode benchmark, for telling slow file reads from slow decoding on a device.
+    rollupOptions: { input: { main: 'index.html', bench: 'bench.html' } },
   },
   // Pre-bundle deps that are only imported lazily (worker, dynamic import), so the dev server doesn't
   // discover them mid-session and force a page reload.

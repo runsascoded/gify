@@ -766,7 +766,7 @@ export default function App() {
                   <div className="result-meta">
                     <strong>{fmtBytes(result.blob.size)}</strong>
                     {' · '}{result.width}×{result.height} · {result.frames} frames · {fmtTime(result.duration / 1000)}
-                    <span className="elapsed"> · made in {(result.elapsed / 1000).toFixed(1)}s</span>
+                    <span className="elapsed" data-timing={JSON.stringify(result.timing)}> · made in {(result.elapsed / 1000).toFixed(1)}s</span>
                   </div>
                   {actions}
                 </section>

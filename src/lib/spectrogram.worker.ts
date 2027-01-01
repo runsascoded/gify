@@ -5,7 +5,7 @@ import { paint, Spectra } from './spectrogram'
 
 export type SpectrogramRequest = { file: File, duration: number, cols: number, rows: number }
 export type SpectrogramMsg =
-  | { type: 'image', rgba: Uint8ClampedArray, done: boolean }
+  | { type: 'image', rgba: Uint8ClampedArray, done: boolean, ms: number }
   | { type: 'none' }
   | { type: 'error', message: string }
 
@@ -15,6 +15,7 @@ const post = (m: SpectrogramMsg, transfer: Transferable[] = []) => (self as Dedi
 const EVERY = 250
 
 self.onmessage = async ({ data: { file, duration, cols, rows } }: MessageEvent<SpectrogramRequest>) => {
+  const t0 = performance.now()
   const input = new Input({ source: exactSource(CustomSource, file), formats: ALL_FORMATS })
   try {
     const track = await input.getPrimaryAudioTrack()
@@ -40,11 +41,11 @@ self.onmessage = async ({ data: { file, duration, cols, rows } }: MessageEvent<S
       sample.close()
       if (performance.now() - sent > EVERY) {
         sent = performance.now()
-        post({ type: 'image', rgba: rgba.slice(), done: false })
+        post({ type: 'image', rgba: rgba.slice(), done: false, ms: performance.now() - t0 })
       }
     }
     spectra.finish(onColumn)
-    post({ type: 'image', rgba, done: true }, [rgba.buffer])
+    post({ type: 'image', rgba, done: true, ms: performance.now() - t0 }, [rgba.buffer])
   } catch (e) {
     post({ type: 'error', message: (e as Error).message })
   } finally {

@@ -37,11 +37,16 @@ export type EncodeResult = {
   duration: number
   /** Wall-clock encode time, in ms. */
   elapsed: number
+  timing: Timing
 }
+
+/** Where the time went, in ms: the first pass (decode; palette sampling), building the palette, and the second (mapping and
+ * encoding; decoding again unless the frames were `cached`). */
+export type Timing = { decode: number, palette: number, encode: number, cached: boolean }
 
 export type WorkerMsg =
   | { type: 'progress', phase: Phase, done: number, total: number }
-  | { type: 'done', bytes: ArrayBuffer, width: number, height: number, frames: number, duration: number }
+  | { type: 'done', bytes: ArrayBuffer, width: number, height: number, frames: number, duration: number, timing: Timing }
   | { type: 'estimate', bytes: number }
   | { type: 'error', message: string }
 
@@ -66,9 +71,9 @@ export function encodeGif(
           onProgress(data.phase, data.done, data.total)
           break
         case 'done': {
-          const { bytes, width, height, frames, duration } = data
+          const { bytes, width, height, frames, duration, timing } = data
           worker.terminate()
-          res({ blob: new Blob([bytes], { type: 'image/gif' }), width, height, frames, duration, elapsed: performance.now() - t0 })
+          res({ blob: new Blob([bytes], { type: 'image/gif' }), width, height, frames, duration, timing, elapsed: performance.now() - t0 })
           break
         }
         case 'error':
