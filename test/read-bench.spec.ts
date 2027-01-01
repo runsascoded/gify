@@ -55,7 +55,7 @@ test('audio extraction read volume', async ({ page }) => {
   })
   const t0 = Date.now()
   await button.click()
-  await expect(page.getByRole('link', { name: 'Download' })).toBeVisible({ timeout: 280_000 })
+  await expect(page.getByRole('link', { name: 'Download', exact: true })).toBeVisible({ timeout: 280_000 })
   const ms = Date.now() - t0
   const read = await page.evaluate(() => (window as unknown as { bytesRead: number }).bytesRead)
   const meta = await page.locator('.result-meta').innerText()

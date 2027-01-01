@@ -17,7 +17,7 @@ export async function makeGif(page: Page, name: string, clip: string, clicks: [s
   }
   const download = page.waitForEvent('download')
   await make.click()
-  await page.getByRole('link', { name: 'Download' }).click()
+  await page.getByRole('link', { name: 'Download', exact: true }).click()
   await mkdir(OUT, { recursive: true })
   const path = `${OUT}/${name}.gif`
   await (await download).saveAs(path)

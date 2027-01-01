@@ -60,7 +60,7 @@ async function extract(page: Page, name: string, clip: string, opts: Opts = {}) 
   await expect(button).toBeEnabled()
   const download = page.waitForEvent('download')
   await button.click()
-  await page.getByRole('link', { name: 'Download' }).click()
+  await page.getByRole('link', { name: 'Download', exact: true }).click()
   await mkdir(OUT, { recursive: true })
   const d = await download
   const path = `${OUT}/${name}-${d.suggestedFilename()}`
@@ -114,13 +114,13 @@ test('video without audio', async ({ page }) => {
   await page.goto('/')
   await page.locator('input[type=file]').setInputFiles(`${FIXTURES}/h264-landscape.mp4`)
   await page.getByRole('radio', { name: 'Audio', exact: true }).click()
-  await expect(page.locator('.plan')).toHaveText('This video has no audio track')
+  await expect(page.locator('.plan')).toHaveText('No audio track')
   await expect(page.getByRole('button', { name: 'Extract audio' })).toBeDisabled()
 })
 
 test('plan: source, output and estimated size', async ({ page }) => {
   await setup(page, 'h264-aac.mp4')
-  await expect(page.locator('.input-info')).toHaveText(/^h264-aac\.mp4[\d.]+ KB · 0:04\.00 · 640×360$/)
+  await expect(page.locator('.queue li .detail')).toHaveText(/^[\d.]+ KB · 0:04\.00 · 640×360$/)
   const plan = page.locator('.plan')
   await expect(plan).toHaveText('AAC · 129 kb/s · stereo · 48 kHz → copied as-is · 0:04.00 · ~63 KB')
   await page.getByRole('radiogroup', { name: 'Speed' }).getByRole('radio', { name: '2×' }).click()
@@ -164,4 +164,56 @@ test('spectrogram in the trim bar shows the tones', async ({ page }) => {
   }))
   // Band centers are within 3% of the tones (bands are ~6% wide).
   expect(bands.map((f, i) => Math.abs(f / [440, 660][i] - 1) < 0.03)).toEqual([true, true])
+})
+
+test('audio files: no GIF mode; trim and extract (AAC copied as-is, MP3 re-encoded to AAC)', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('input[type=file]').setInputFiles(['tones.m4a', 'tone.mp3'].map(f => `${FIXTURES}/${f}`))
+  await expect(page.getByRole('radio', { name: 'Audio', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByRole('radio', { name: 'GIF', exact: true })).toBeDisabled()
+  await expect(page.locator('.stage')).toBeHidden()
+  await expect(page.locator('.queue li .detail')).toHaveText([/^[\d.]+ KB · 0:05\.0\d$/, /^[\d.]+ KB · 0:03\.0\d$/])
+  await expect(page.locator('.plan')).toHaveText('AAC · 129 kb/s · stereo · 48 kHz → copied as-is · 0:05.00 · ~78 KB')
+
+  // Trim the M4A to [1, 3], and extract it.
+  for (const [t, key] of [[1, '['], [3, ']']] as const) {
+    await page.evaluate(t => {
+      const v = document.querySelector('video')!
+      v.pause()
+      v.currentTime = t
+    }, t)
+    await page.keyboard.press(key)
+  }
+  await mkdir(OUT, { recursive: true })
+  const m4a = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Make and download tones.m4a' }).click()
+  const m4aPath = `${OUT}/file-tones.m4a`
+  await (await m4a).saveAs(m4aPath)
+  // As for a video's AAC: starts exactly at 1s, ends on the first AAC frame boundary at or after 3s.
+  expect(probe(m4aPath)).toEqual({ codec: 'aac', channels: 2, sampleRate: 48000, duration: '2.008' })
+  expect(frequencies(m4aPath)).toEqual([330, 550])
+
+  // The MP3, whole.
+  const mp3 = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Make and download tone.m4a' }).click()
+  const mp3Path = `${OUT}/file-tone.m4a`
+  await (await mp3).saveAs(mp3Path)
+  // 3.040s, not the MP3's 3.000s: mediabunny doesn't read LAME's gapless header, so the encoder's delay (1105 samples)
+  // and end padding come along, and AAC rounds up to whole 1024-sample frames.
+  expect(probe(mp3Path)).toEqual({ codec: 'aac', channels: 1, sampleRate: 44100, duration: '3.040' })
+  expect(frequencies(mp3Path)).toEqual([880, 880])
+})
+
+test("spectrograms are kept per file: switching back shows the finished one, without computing it again", async ({ page }) => {
+  let workers = 0
+  page.on('worker', w => { if (w.url().includes('spectrogram')) workers++ })
+  await page.goto('/')
+  await page.locator('input[type=file]').setInputFiles(['tones.m4a', 'tone.mp3'].map(f => `${FIXTURES}/${f}`))
+  const done = page.locator('.tk-kf canvas.spectrogram[data-done]')
+  await expect(done).toBeVisible()
+  await page.getByRole('button', { name: /^tone\.mp3/ }).click()
+  await expect(done).toBeVisible()
+  await page.getByRole('button', { name: /^tones\.m4a/ }).click()
+  await expect(done).toBeVisible()
+  expect(workers).toBe(2)
 })

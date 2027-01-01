@@ -63,8 +63,8 @@ test('pick a video from Google Photos: sign in, pick, download into the editor',
   const popup = context.waitForEvent('page')
   await page.getByRole('button', { name: 'From Google Photos' }).click()
   const win = await popup
-  await expect(page.locator('.input-info .name')).toHaveText('PXL_clip.mp4')
-  await expect(page.locator('.input-info > span:not(.name)')).toHaveText('2.21 MB · 0:06.00 · 1280×720')
+  await expect(page.locator('.queue li .name')).toHaveText('PXL_clip.mp4')
+  await expect(page.locator('.queue li .detail')).toHaveText('2.21 MB · 0:06.00 · 1280×720')
   await expect(page.getByRole('status')).toHaveText('Skipped 1 that isn’t a video (or is still processing)')
   await expect(page.getByRole('button', { name: 'Make GIF' })).toBeVisible()
   await expect.poll(() => win.isClosed()).toBe(true)

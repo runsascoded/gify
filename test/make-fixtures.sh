@@ -39,3 +39,8 @@ if [ ! -f "$out/quads.mp4" ]; then
     -filter_complex "[0][1]hstack[t];[2][3]hstack[b];[t][b]vstack" -c:v libx264 -crf 10 -pix_fmt yuv420p "$out/quads.mp4"
 fi
 [ -f "$out/quads-rotated.mov" ] || ff -display_rotation:v:0 90 -i "$out/quads.mp4" -c copy "$out/quads-rotated.mov"
+
+# Audio files, no video: 5s stereo AAC in M4A (48kHz; 330Hz left, 550Hz right), and 3s mono MP3 (44.1kHz, 880Hz).
+[ -f "$out/tones.m4a" ] || ff -f lavfi -i "sine=f=330:r=48000:d=5" -f lavfi -i "sine=f=550:r=48000:d=5" \
+  -filter_complex "[0][1]amerge=inputs=2[a]" -map "[a]" -c:a aac -b:a 128k "$out/tones.m4a"
+[ -f "$out/tone.mp3" ] || ff -f lavfi -i "sine=f=880:r=44100:d=3" -c:a libmp3lame -b:a 128k -ac 1 "$out/tone.mp3"

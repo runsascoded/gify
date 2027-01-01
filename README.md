@@ -1,12 +1,12 @@
 # GIF
 
-Static, browser-only video → GIF converter (and audio extractor): trim, crop, resize, speed, loop. No uploads, no accounts, no ads. Videos you open never leave your device.
+Static, browser-only video → GIF converter (and audio extractor / trimmer): trim, crop, resize, speed, loop. No uploads, no accounts, no ads. Files you open never leave your device.
 
 Live at **[gif.rbw.sh]**.
 
 ## Features
 
-- **Open videos** by picking, dropping or pasting them. On Android, install the site as an app and it appears in the Share sheet: Google Photos → Share → GIF. On desktop Chrome, an installed copy can be an "Open with" target for video files.
+- **Open videos or audio files** by picking, dropping or pasting them; more join the queue (**+ Add**, or drop / paste again). On Android, install the site as an app and it appears in the Share sheet: Google Photos → Share → GIF. On desktop Chrome, an installed copy can be an "Open with" target for video files.
 - **Install**: a header button where the browser offers an install prompt (Chrome, Edge), and on Android a line on the home page saying why (the Share sheet). On iPhone / iPad and Mac Safari, which have no prompt, the button says how (Share → Add to Home Screen; File → Add to Dock). Hidden once installed.
 - **From Google Photos**: opens Google's photo picker in a popup (sign in, pick videos, Done), and the picked videos download into the queue. Google serves its own re-encode of each video (`=dv`), not the original file. Hidden on Android, whose "Choose videos" picker already browses Google Photos. The Google sign-in app is in Testing, so only its listed test users can use it for now.
 - **Trim** with a filmstrip and draggable in/out handles, or set them at the playhead (`[` / `]`), stepping frame by frame (`,` / `.`).
@@ -15,13 +15,15 @@ Live at **[gif.rbw.sh]**.
 - **Live preview**: the video loops over the trim range at the output speed, so changes need no re-encode. If the browser can't play a video but can still decode it, the filmstrip's thumbnails stand in for the preview, and everything else still works.
 - **Size estimate** for the GIF, updated as settings change: a few short runs of consecutive frames are encoded with the real settings, and their first and later frames' sizes extrapolated. On the test clips it's within 6% of the actual size.
 - **Output settings**, as one-tap presets that persist between visits: size (long side), fps, speed, colors, dither, lossy, loop (forever / once), and direction (forward / reverse / bounce).
-- **Extract audio** (Make → Audio) from the trimmed range, as M4A or WAV, with the estimated output size up front. Phone videos' AAC audio is copied into the M4A bit-for-bit, so it's instant and lossless; anything else is re-encoded.
+- **Extract audio** (Make → Audio) from the trimmed range, as M4A or WAV, with the estimated output size up front. Phone videos' AAC audio is copied into the M4A bit-for-bit, so it's fast and lossless; anything else is re-encoded. **Audio files** (M4A, MP3, WAV, Ogg / Opus, FLAC) open straight into Audio mode, to trim (and speed up or slow down): no picture, just the spectrogram.
   - **Listen** at 0.5–2× (pitch kept) while trimming, independently of **Speed**: the file's tempo, also pitch-kept (time-stretched, then re-encoded at the source's bitrate).
-- **Batches**: open (or share) several videos, or add more with **+**; each keeps its own trim and crop. One tap makes a GIF from each, or extracts each one's audio, with the current settings; then **Share all** / **Download all**.
+- **The queue**: every open file is a row (even just one), with its own trim and crop; tap a row to edit it, × to remove it. Each row's ⬇ makes just that file's output and downloads it, with a progress bar along the row; the main button queues every file not yet made with the current settings. Outputs remember the settings they were made with: change one and they're marked stale (struck through) until made again. Once everything's made, the main button becomes **Share** / **Download** (or **… all**).
+- **Action bar**: the main button (and overall progress, with Cancel) stays pinned to the bottom of the screen on phones, and of the controls on desktop, so it's never below the settings. **Auto-download** (remembered) downloads each file as it's made: with Google Photos backing up the phone's Download folder, that archives every GIF with no further steps.
 - **Share or download** results, via the system share sheet where supported.
+- **Spectrograms** are computed once per file (in a worker, filling in as they go) and kept: switching to another file and back doesn't start over.
 - **Dark by default**, with Light / Dark / System (follow the OS) in the header, remembered per browser.
 
-Keyboard: `space` play / pause, `[` `]` set start / end at the playhead, `,` `.` step one frame, `k` add / remove a keyframe, `Enter` make GIF / extract audio. A focused trim handle moves a frame per arrow key, a second with `Shift`.
+Keyboard: `space` play / pause, `[` `]` set start / end at the playhead, `,` `.` step one frame, `k` add / remove a keyframe, `Enter` make every file's GIF / audio not yet made. A focused trim handle moves a frame per arrow key, a second with `Shift`.
 
 ## How it works
 
@@ -54,17 +56,20 @@ pnpm build        # type-check + build to dist/
 pnpm lint
 ```
 
+**`/bench`** ([`bench.html`], `src/bench.ts`) times how this browser reads a picked file (first / last / random 16 KiB reads, 1 MiB runs, a 32 MiB slice, `stream()`, optionally the whole file), demuxes every audio packet (counting the reads), decodes the audio in memory, and decodes 2s of video, with a **Copy results** button: for telling slow file reads from slow decoding on a device.
+
 ### Tests
 
 ```bash
 pnpm test                                        # e2e: build, `vite preview` on :3482, run in installed Chrome
 BENCH=1 pnpm exec playwright test test/bench.spec.ts    # output sizes across dither × lossy
 BENCH=1 pnpm exec playwright test test/read-bench.spec.ts  # bytes read extracting audio from a large clip
+BENCH=1 pnpm exec playwright test test/perf-bench.spec.ts  # spectrogram, audio copy and GIF times on a large clip
 EST_CLIPS=a.mp4,b.mov pnpm exec playwright test test/estimate.spec.ts  # size estimate vs. actual, on more clips
 SHOTS=1 pnpm exec playwright test test/screens.spec.ts  # phone-width screenshots → tmp/shots/
 ```
 
-The suite runs in installed Google Chrome (`channel: 'chrome'`), since Playwright's bundled Chromium lacks H.264 / HEVC decoders. Fixture clips are generated by ffmpeg into `tmp/fixtures/` (`test/make-fixtures.sh`, run automatically): H.264 landscape, HEVC with 90° rotation metadata, a static noisy scene, H.264 + stereo AAC, H.264 + mono AAC, MPEG-4 Part 2 (which Chrome can't play or decode), and four solid-color quadrants (plain, and with 90° rotation metadata). Tests parse each output GIF (`test/gif.ts`) and assert on its exact structure: dimensions, loop count, per-frame delays, disposal and transparency. Audio tests check outputs with `ffprobe` / `ffmpeg`: codec, layout, exact duration, packet MD5s (copied M4A = source), per-channel loudness and frequency (pitch kept at other speeds). Batch tests cover per-video trims, skipping videos without audio, Download all, and multi-file share targets. Playback tests cover videos that won't load: an undecodable one (the queue still works), and a decodable one whose `<video>` fails (no live preview, but trim and GIF work). The estimate test checks estimates against actual sizes (within 15%) across clips and settings. Install tests fake Chromium's install prompt (accepted and dismissed, desktop and Android), and check the iPad hint. About tests check the home page's description and the privacy page. Google Photos tests run the whole flow against a fake Google (sign-in, picker session, polling, listing, proxied download, cancel, refused sign-in), and check that the proxy refuses other hosts. Keyframe tests cover the crop interpolation (the rest of the keyframe model is tested in [tk-keyframes]), per-stretch eases, and shortcuts with an ease's radio focused, and drag a zoom from the full frame into one quadrant through the UI, then check each GIF frame's color proportions against the interpolated crop (on the rotated clip, against what the preview shows; with a third keyframe and a Hold on the second stretch, that it holds). Timeline tests move the trim handles by keys.
+The suite runs in installed Google Chrome (`channel: 'chrome'`), since Playwright's bundled Chromium lacks H.264 / HEVC decoders. Fixture clips are generated by ffmpeg into `tmp/fixtures/` (`test/make-fixtures.sh`, run automatically): H.264 landscape, HEVC with 90° rotation metadata, a static noisy scene, H.264 + stereo AAC, H.264 + mono AAC, MPEG-4 Part 2 (which Chrome can't play or decode), and four solid-color quadrants (plain, and with 90° rotation metadata). Tests parse each output GIF (`test/gif.ts`) and assert on its exact structure: dimensions, loop count, per-frame delays, disposal and transparency. Audio tests check outputs with `ffprobe` / `ffmpeg`: codec, layout, exact duration, packet MD5s (copied M4A = source), per-channel loudness and frequency (pitch kept at other speeds). Batch tests cover per-video trims, skipping videos without audio, Download all, multi-file share targets, adding and removing files (the queue shows for one), a row's ⬇ making and downloading just that file, outputs going stale when a setting changes (and fresh again when it changes back), stopping a queued file, and Auto-download. Audio-file tests trim and extract an M4A (copied) and an MP3 (re-encoded), and check spectrograms are computed once per file. Playback tests cover videos that won't load: an undecodable one (the queue still works), and a decodable one whose `<video>` fails (no live preview, but trim and GIF work). The estimate test checks estimates against actual sizes (within 15%) across clips and settings. Install tests fake Chromium's install prompt (accepted and dismissed, desktop and Android), and check the iPad hint. About tests check the home page's description and the privacy page. Google Photos tests run the whole flow against a fake Google (sign-in, picker session, polling, listing, proxied download, cancel, refused sign-in), and check that the proxy refuses other hosts. Keyframe tests cover the crop interpolation (the rest of the keyframe model is tested in [tk-keyframes]), per-stretch eases, and shortcuts with an ease's radio focused, and drag a zoom from the full frame into one quadrant through the UI, then check each GIF frame's color proportions against the interpolated crop (on the rotated clip, against what the preview shows; with a third keyframe and a Hold on the second stretch, that it holds). Timeline tests move the trim handles by keys.
 
 ## Privacy
 
@@ -93,3 +98,4 @@ Google Photos sign-in uses an OAuth web client in Google Cloud project `gify-519
 [Photos Picker API]: https://developers.google.com/photos/picker/guides/get-started-picker
 [`public/privacy.html`]: public/privacy.html
 [/privacy]: https://gif.rbw.sh/privacy
+[`bench.html`]: bench.html

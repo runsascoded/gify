@@ -1,7 +1,7 @@
 {
   "name": "GIF — video to GIF",
   "short_name": "GIF",
-  "description": "Trim, crop, resize and convert videos to GIFs, entirely on your device.",
+  "description": "Trim, crop, resize and convert videos to GIFs, or extract and trim audio, entirely on your device.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
@@ -19,11 +19,11 @@
     "method": "POST",
     "enctype": "multipart/form-data",
     "params": {
-      "files": [{ "name": "video", "accept": ["video/*", ".mov", ".mp4", ".m4v", ".webm", ".mkv"] }]
+      "files": [{ "name": "video", "accept": ["video/*", "audio/*", ".mov", ".mp4", ".m4v", ".webm", ".mkv", ".m4a", ".mp3", ".wav", ".aac", ".ogg", ".opus", ".flac"] }]
     }
   },
   "file_handlers": [
-    { "action": "/", "accept": { "video/*": [".mov", ".mp4", ".m4v", ".webm", ".mkv"] } }
+    { "action": "/", "accept": { "video/*": [".mov", ".mp4", ".m4v", ".webm", ".mkv"], "audio/*": [".m4a", ".mp3", ".wav", ".aac", ".ogg", ".opus", ".flac"] } }
   ],
   "launch_handler": { "client_mode": "focus-existing" }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { EasePicker, Timeline } from 'tk-keyframes'
 import GooglePhotos from './components/GooglePhotos'
 import Install, { InstallPitch } from './components/Install'
@@ -22,12 +22,12 @@ import { onLaunchFiles, takeSharedFiles } from './lib/intake'
 import { useFilmstrip } from './lib/useFilmstrip'
 import { useGifEstimate } from './lib/useGifEstimate'
 import { enabled as gphotos } from './lib/gphotos'
-import { useSpectrogram } from './lib/useSpectrogram'
+import { dropSpectrogram, useSpectrogram } from './lib/useSpectrogram'
 import 'tk-keyframes/style.css'
 import './App.sass'
 
 const REPO = 'https://github.com/runsascoded/gify'
-const TAGLINE = 'Static, browser-only video → GIF converter (and audio extractor). Your videos never leave your device.'
+const TAGLINE = 'Static, browser-only video → GIF converter (and audio extractor / trimmer). Your files never leave your device.'
 
 const SIZES: Option<number>[] = [
   ...[240, 320, 480, 640, 800].map(v => ({ value: v, label: v })),
@@ -55,8 +55,8 @@ const DIRECTIONS: Option<Direction>[] = [
 ]
 
 type Mode = 'gif' | 'audio'
-const MODES: Option<Mode>[] = [
-  { value: 'gif', label: 'GIF' },
+const modes = (audioOnly: boolean): Option<Mode>[] => [
+  { value: 'gif', label: 'GIF', disabled: audioOnly },
   { value: 'audio', label: 'Audio', tip: "Extract the trimmed range's audio track" },
 ]
 // Listening and file speeds (pitch kept either way).
@@ -80,12 +80,18 @@ const aspectRatio = (a: Aspect): number | null => {
 }
 
 type Meta = { duration: number, width: number, height: number }
-type Result = EncodeResult & { url: string, name: string }
-type AudioOut = AudioResult & { url: string, name: string, duration: number, speed: number }
+/** An output, and `key`: the settings it was made with (see `outKey`). */
+type Made = { url: string, name: string, key: string }
+type Result = EncodeResult & Made
+type AudioOut = AudioResult & Made & { duration: number, speed: number }
 type Out = Result | AudioOut
 type Job = { cancel: () => void }
-/** A running batch: overall progress, and the item being worked on. */
-type Progress = { label: string, frac: number, id: number, itemFrac: number }
+/** A file's output to make, in a mode; `save`: download it once made. */
+type Task = { id: number, mode: Mode, save: boolean }
+/** The task being worked on, and how far along it is. */
+type Running = Task & { label: string, frac: number }
+/** Tasks since the queue was last empty: for overall progress. */
+type Batch = { total: number, finished: number }
 
 /** A video in the queue, with its own edits and outputs. */
 type Item = {
@@ -101,7 +107,7 @@ type Item = {
   keys: Key[]
   gif?: Result
   audio?: AudioOut
-  /** The last batch's error for this video. */
+  /** The last attempt's error for this file. */
   error?: string
 }
 
@@ -114,11 +120,25 @@ const gifOptions = (s: Settings, start: number, end: number, { crop, keys }: Pic
   size: s.size, fps: s.fps, speed: s.speed, colors: s.colors, dither: s.dither, lossy: s.lossy, loop: s.loop, direction: s.direction,
 })
 
-const isVideo = (f: File) => f.type.startsWith('video/') || /\.(mov|mp4|m4v|webm|mkv)$/i.test(f.name)
-const stem = (f: File) => f.name.replace(/\.[^.]+$/, '') || 'video'
+const AUDIO_EXT = /\.(m4a|mp3|wav|aac|ogg|oga|opus|flac)$/i
+const isAudioFile = (f: File) => f.type.startsWith('audio/') || AUDIO_EXT.test(f.name)
+const isMedia = (f: File) => isAudioFile(f) || f.type.startsWith('video/') || /\.(mov|mp4|m4v|webm|mkv)$/i.test(f.name)
+const ACCEPT = 'video/*,audio/*,.mov,.mp4,.m4v,.webm,.mkv,.m4a,.mp3,.wav,.aac,.ogg,.oga,.opus,.flac'
+/** No video track: by the probe, once it's done; until then, by type / extension. */
+const isAudioOnly = (it: Item) => it.info ? !it.info.video : isAudioFile(it.file)
+const stem = (f: File) => f.name.replace(/\.[^.]+$/, '') || 'file'
 const revoke = (it: Item) => [it.gif, it.audio].forEach(o => { if (o) URL.revokeObjectURL(o.url) })
 const outOf = (it: Item, mode: Mode): Out | undefined => mode === 'gif' ? it.gif : it.audio
 const fileOf = (o: Out) => new File([o.blob], o.name, { type: o.blob.type })
+/** What an output depends on: the file's edits, and the mode's settings. An output whose key differs is stale. */
+const outKey = (it: Item, mode: Mode, s: Settings) => JSON.stringify(mode === 'gif'
+  ? [it.trim, it.crop, it.keys, s.size, s.fps, s.speed, s.colors, s.dither, s.lossy, s.loop, s.direction]
+  : [it.trim, s.audioFormat, s.audioSpeed])
+/** Whether a file has anything to make in a mode: a video track for GIFs, an audio track (or not known yet) for audio. */
+const eligible = (it: Item, mode: Mode) => mode === 'gif' ? !isAudioOnly(it) : it.info === undefined || !!it.info?.audio
+const outName = (it: Item, mode: Mode, s: Settings) => mode === 'gif' ? `${stem(it.file)}.gif`
+  : `${stem(it.file)}${s.audioSpeed === 1 ? '' : `-${s.audioSpeed}x`}.${s.audioFormat}`
+const save = (o: Made) => Object.assign(document.createElement('a'), { href: o.url, download: o.name }).click()
 let nextId = 1
 const NO_KEYS: Key[] = []
 
@@ -145,14 +165,17 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
   const [mode, setMode] = useState<Mode>('gif')
-  const [progress, setProgress] = useState<Progress | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
-  const job = useRef<Job | null>(null)
   const picker = useRef<HTMLInputElement>(null)
-  /** Whether the picker's next files join the queue (vs. replacing it). */
-  const appending = useRef(false)
   const resultRef = useRef<HTMLElement>(null)
+  // The work queue: tasks run one at a time, in order; the current one's job can be cancelled.
+  const queue = useRef<Task[]>([])
+  const [queued, setQueued] = useState<Task[]>([])
+  const [running, setRunning] = useState<Running | null>(null)
+  const [batch, setBatch] = useState<Batch | null>(null)
+  const job = useRef<Job | null>(null)
+  const busy = useRef(false)
   /** Probes in flight or done, by item id. */
   const probes = useRef(new Map<number, Promise<MediaInfo | null>>())
 
@@ -164,6 +187,9 @@ export default function App() {
   const vinfo = info?.video
   const meta = videoMeta ?? (loadError !== null && probed?.id === curId ? probed.meta : null)
   const noPreview = !videoMeta && meta !== null
+  // An audio file: no picture, no crop; the editor is the spectrogram and transport.
+  const audioOnly = item ? isAudioOnly(item) || videoMeta?.width === 0 : false
+  const viewMode: Mode = audioOnly ? 'audio' : mode
   // The current video's edits live on its item; `meta` is the loaded <video>'s.
   const [start, end] = item?.trim ?? [0, meta?.duration ?? 0]
   const crop = item?.crop ?? FULL
@@ -183,31 +209,35 @@ export default function App() {
     setVideoMeta(null)
     setLoadError(null)
     setError(null)
+    // Audio files have nothing to make a GIF from.
+    if (isAudioOnly(it)) setMode('audio')
   }, [])
 
-  /** Open videos: replacing the queue, or joining it. */
-  const load = useCallback((files: File[], append = false) => {
-    const added: Item[] = files.map(file => ({ id: nextId++, file, trim: null, crop: FULL, aspect: 'free', keys: [] }))
+  // The latest state, for the queue's runner (which outlives renders).
+  const latest = useRef({ items, settings, curId, meta: null as Meta | null, running: null as Running | null })
+
+  /** Add files to the queue (the first, if it was empty, becomes the current one). */
+  const load = useCallback((files: File[]) => {
+    const added: Item[] = files.filter(isMedia).map(file => ({ id: nextId++, file, trim: null, crop: FULL, aspect: 'free', keys: [] }))
     if (!added.length) return
-    if (append) {
-      setItems(its => [...its, ...added])
-      if (curId === null) select(added[0])
-      return
-    }
-    job.current?.cancel()
-    setItems(its => {
-      its.forEach(revoke)
-      return added
-    })
-    probes.current.clear()
-    select(added[0])
-  }, [curId, select])
+    setItems(its => [...its, ...added])
+    if (latest.current.curId === null) select(added[0])
+  }, [select])
+
+  /** Take tasks out of the queue (`id`'s, or all), stopping the running one if it matches. */
+  const cancel = useCallback((id?: number) => {
+    const match = (t: Task) => id === undefined || t.id === id
+    queue.current = queue.current.filter(t => !match(t))
+    setQueued(queue.current)
+    if (latest.current.running && match(latest.current.running)) job.current?.cancel()
+  }, [])
 
   const remove = useCallback((id: number) => {
     const i = items.findIndex(it => it.id === id)
     if (i < 0) return
-    if (progress?.id === id) job.current?.cancel()
+    cancel(id)
     revoke(items[i])
+    dropSpectrogram(items[i].file)
     probes.current.delete(id)
     const rest = items.filter(it => it.id !== id)
     setItems(rest)
@@ -221,7 +251,7 @@ export default function App() {
         setLoadError(null)
       }
     }
-  }, [items, curId, progress, select])
+  }, [items, curId, cancel, select])
 
   // Videos arriving via the share target or an OS "Open with".
   useEffect(() => {
@@ -243,7 +273,10 @@ export default function App() {
     if (!p) {
       p = probeMedia(it.file).catch(() => null)
       probes.current.set(it.id, p)
-      void p.then(info => patch(it.id, () => ({ info })))
+      void p.then(info => {
+        patch(it.id, () => ({ info }))
+        if (info && !info.video && it.id === latest.current.curId) setMode('audio')
+      })
     }
     return p
   }, [patch])
@@ -251,9 +284,9 @@ export default function App() {
   // `undefined` while probing.
   const audioInfo = item?.info === undefined ? undefined : item.info?.audio ?? null
 
-  // Drop or paste videos anywhere on the page.
+  // Drop or paste files anywhere on the page: they join the queue.
   useEffect(() => {
-    const filesOf = (list?: FileList | null) => [...(list ?? [])].filter(isVideo)
+    const filesOf = (list?: FileList | null) => [...(list ?? [])].filter(isMedia)
     const over = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes('Files')) return
       e.preventDefault()
@@ -289,9 +322,9 @@ export default function App() {
   useEffect(() => {
     const video = videoRef.current
     if (!video || !meta) return
-    video.playbackRate = mode === 'audio' ? settings.listenSpeed : settings.speed
+    video.playbackRate = viewMode === 'audio' ? settings.listenSpeed : settings.speed
     video.preservesPitch = true
-    video.muted = mode !== 'audio'
+    video.muted = viewMode !== 'audio'
     let raf = 0
     const tick = () => {
       if (!video.paused && (video.currentTime >= end || video.currentTime < start - 0.05)) video.currentTime = start
@@ -307,7 +340,7 @@ export default function App() {
       cancelAnimationFrame(raf)
       video.removeEventListener('ended', onEnded)
     }
-  }, [meta, start, end, settings.speed, settings.listenSpeed, mode])
+  }, [meta, start, end, settings.speed, settings.listenSpeed, viewMode])
 
   const onLoadedMetadata = () => {
     const video = videoRef.current
@@ -328,17 +361,17 @@ export default function App() {
 
   // Shown with the preview: loading, or why it can't play (and whether a GIF can still be made).
   const stageNote = loadError !== null ? [
-    `This browser can't play this video${vinfo?.codec ? ` (${vinfo.codec})` : ''}: ${loadError}.`,
+    `This browser can't play this ${audioOnly ? 'file' : 'video'}${vinfo?.codec ? ` (${vinfo.codec})` : ''}: ${loadError}.`,
     info === undefined ? 'Checking whether it can still be converted…'
       : vinfo?.decodable ? 'No live preview, but trimming, cropping and making a GIF still work.'
         : "It can't decode it to make a GIF either.",
   ].join(' ') : null
 
   // Enough thumbnails to tile the trim bar (48px tall, at most ~720px wide) at the video's aspect ratio.
-  const thumbCount = meta ? Math.max(4, Math.min(24, Math.round(Math.min(window.innerWidth, 720) / (48 * meta.width / meta.height)))) : 0
+  const thumbCount = meta?.width ? Math.max(4, Math.min(24, Math.round(Math.min(window.innerWidth, 720) / (48 * meta.width / meta.height)))) : 0
   const thumbs = useFilmstrip(file, thumbCount)
-  // Audio mode's trim bar shows the audio instead (computed on first use).
-  const spectrogram = useSpectrogram(file, meta?.duration ?? null, mode === 'audio' && !!audioInfo)
+  // Audio mode's trim bar shows the audio instead (computed on first use, then kept).
+  const spectrogram = useSpectrogram(file, meta?.duration ?? null, viewMode === 'audio' && !!audioInfo)
 
   const ar = aspectRatio(aspect)
   const ratio = ar && meta ? ar / (meta.width / meta.height) : null
@@ -371,73 +404,97 @@ export default function App() {
     const frames = frameOrder(n, settings.direction).length
     return { ...dims, frames, duration: frames / settings.fps }
   })()
-  const estimate = useGifEstimate(file, mode === 'gif' && meta ? gifOptions(settings, start, end, { crop, keys }) : null)
+  const estimate = useGifEstimate(file, viewMode === 'gif' && meta ? gifOptions(settings, start, end, { crop, keys }) : null)
 
-  // Videos a batch in this mode would process: all of them, less (for audio) those known to have no audio track.
-  const targets = useMemo(
-    () => mode === 'gif' ? items : items.filter(it => it.info === undefined || it.info?.audio),
-    [items, mode],
-  )
+  useLayoutEffect(() => { latest.current = { items, settings, curId, meta, running } })
 
-  /**
-   * Make GIFs / extract audio from every video in the queue, one at a time, with the current settings and each
-   * video's own trim (and crop). The current video's result scrolls into view.
-   */
-  const run = useCallback(async () => {
-    if (job.current || !targets.length) return
-    setError(null)
-    const ctl = { canceled: false, cancel: () => {} }
-    job.current = { cancel: () => { ctl.canceled = true; ctl.cancel() } }
-    const n = targets.length
-    const mine = job.current
+  /** Make one file's output, with the current settings and its own trim (and crop). */
+  const process = useCallback(async (task: Task, prefix: string) => {
+    const { id, mode } = task
+    const it = latest.current.items.find(i => i.id === id)
+    if (!it) return
+    const report = (label: string, frac: number) => setRunning({ ...task, label: prefix + label, frac })
+    report(mode === 'gif' ? 'Decoding' : 'Extracting', 0)
     try {
-      for (const [i, it] of targets.entries()) {
-        if (ctl.canceled) break
-        const prefix = n > 1 ? `${i + 1}/${n} · ` : ''
-        const report = (label: string, frac: number) => setProgress({ label: prefix + label, frac: (i + frac) / n, id: it.id, itemFrac: frac })
-        report(mode === 'gif' ? 'Decoding' : 'Extracting', 0)
-        try {
-          const info = it.info ?? await probe(it)
-          const duration = (it.id === curId ? meta?.duration : undefined) ?? info?.duration
-          if (!duration) throw new Error("Couldn't read this video")
-          const [s, e] = it.trim ?? [0, duration]
-          if (mode === 'gif') {
-            const j = encodeGif(it.file, gifOptions(settings, s, e, it), (phase, done, total) =>
-              report(`${phase === 'decode' ? 'Decoding' : 'Encoding'} ${done}/${total}`, total ? (phase === 'decode' ? 0 : 0.5) + done / total / 2 : 0))
-            ctl.cancel = j.cancel
-            const r = await j.result
-            const gif = { ...r, url: URL.createObjectURL(r.blob), name: `${stem(it.file)}.gif` }
-            patch(it.id, old => {
-              if (old.gif) URL.revokeObjectURL(old.gif.url)
-              return { gif, error: undefined }
-            })
-          } else {
-            if (!info?.audio) throw new Error('This video has no audio track')
-            const { audioFormat: format, audioSpeed: speed } = settings
-            const j = extractAudio(it.file, { start: s, end: e, format, speed }, info.audio, frac => report(`Extracting ${Math.round(frac * 100)}%`, frac))
-            ctl.cancel = j.cancel
-            const r = await j.result
-            const audio = { ...r, url: URL.createObjectURL(r.blob), name: `${stem(it.file)}${speed === 1 ? '' : `-${speed}x`}.${format}`, duration: (e - s) / speed, speed }
-            patch(it.id, old => {
-              if (old.audio) URL.revokeObjectURL(old.audio.url)
-              return { audio, error: undefined }
-            })
-          }
-          if (it.id === curId) requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
-        } catch (e) {
-          const { name, message } = e as Error
-          if (name === 'AbortError' || ctl.canceled) break
-          if (n === 1) setError(message)
-          patch(it.id, () => ({ error: message }))
-        }
+      const info = it.info ?? await probe(it)
+      const { curId, meta, settings: s } = latest.current
+      const duration = (id === curId ? meta?.duration : undefined) ?? info?.duration
+      if (!duration) throw new Error("Couldn't read this file")
+      const [from, to] = it.trim ?? [0, duration]
+      const made = { key: outKey(it, mode, s), name: outName(it, mode, s) }
+      let out: Out
+      if (mode === 'gif') {
+        const j = encodeGif(it.file, gifOptions(s, from, to, it), (phase, done, total) =>
+          report(`${phase === 'decode' ? 'Decoding' : 'Encoding'} ${done}/${total}`, total ? (phase === 'decode' ? 0 : 0.5) + done / total / 2 : 0))
+        job.current = j
+        const r = await j.result
+        const gif = out = { ...r, ...made, url: URL.createObjectURL(r.blob) }
+        patch(id, old => {
+          if (old.gif) URL.revokeObjectURL(old.gif.url)
+          return { gif, error: undefined }
+        })
+      } else {
+        if (!info?.audio) throw new Error('This file has no audio track')
+        const { audioFormat: format, audioSpeed: speed } = s
+        const j = extractAudio(it.file, { start: from, end: to, format, speed }, info.audio, frac => report(`Extracting ${Math.round(frac * 100)}%`, frac))
+        job.current = j
+        const r = await j.result
+        const audio = out = { ...r, ...made, url: URL.createObjectURL(r.blob), duration: (to - from) / speed, speed }
+        patch(id, old => {
+          if (old.audio) URL.revokeObjectURL(old.audio.url)
+          return { audio, error: undefined }
+        })
+      }
+      if (task.save || s.autoSave) save(out)
+      else if (id === latest.current.curId) requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+    } catch (e) {
+      const { name, message } = e as Error
+      if (name === 'AbortError') return
+      if (latest.current.items.length === 1) setError(message)
+      patch(id, () => ({ error: message }))
+    } finally {
+      job.current = null
+    }
+  }, [probe, patch])
+
+  /** Run queued tasks, one at a time, until the queue's empty. */
+  const pump = useCallback(async () => {
+    if (busy.current) return
+    busy.current = true
+    let finished = 0
+    try {
+      for (let task = queue.current.shift(); task; task = queue.current.shift()) {
+        setQueued(queue.current)
+        const total = finished + 1 + queue.current.length
+        setBatch({ total, finished })
+        await process(task, total > 1 ? `${finished + 1}/${total} · ` : '')
+        finished++
       }
     } finally {
-      if (job.current === mine) job.current = null
-      setProgress(null)
+      busy.current = false
+      setRunning(null)
+      setBatch(null)
     }
-  }, [targets, mode, curId, meta, settings, probe, patch])
+  }, [process])
 
-  const go = run
+  /** Queue tasks (skipping any already queued or running). */
+  const enqueue = useCallback((tasks: Task[]) => {
+    const same = (a: Task) => (b: Task | null) => b !== null && a.id === b.id && a.mode === b.mode
+    const add = tasks.filter(t => !queue.current.some(same(t)) && !same(t)(latest.current.running))
+    if (!add.length) return
+    setError(null)
+    queue.current = [...queue.current, ...add]
+    setQueued(queue.current)
+    void pump()
+  }, [pump])
+
+  const fresh = (it: Item, m: Mode) => outOf(it, m)?.key === outKey(it, m, settings)
+  const pending = (it: Item, m: Mode) => queued.some(t => t.id === it.id && t.mode === m) || (running?.id === it.id && running.mode === m)
+  // Files the main button would make outputs for: those with something to make in this mode, not already made with
+  // these settings, nor queued.
+  const targets = items.filter(it => eligible(it, mode) && !fresh(it, mode) && !pending(it, mode))
+  const runAll = () => enqueue(targets.map(it => ({ id: it.id, mode, save: false })))
+  const go = runAll
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current
@@ -484,11 +541,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', key)
   }, [togglePlay, setIn, setOut, step, go, meta, mode, toggleKey])
 
-  // Results for the current mode: the current video's, and all of them (for Share all / Download all).
+  // Results for the current mode: the current file's, and all up-to-date ones (for Share all / Download all).
   const result = item?.gif
   const audio = item?.audio
-  const out = item ? outOf(item, mode) : undefined
-  const outs = items.map(it => outOf(it, mode)).filter(o => o !== undefined)
+  const out = item ? outOf(item, viewMode) : undefined
+  const stale = !!item && !!out && !fresh(item, viewMode)
+  const outs = items.filter(it => eligible(it, mode) && fresh(it, mode)).map(it => outOf(it, mode)!)
   const outFiles = outs.map(fileOf)
   const outFile = out && fileOf(out)
   const canShare = (files: File[]) => files.length > 0 && !!navigator.canShare?.({ files })
@@ -503,12 +561,12 @@ export default function App() {
   }
   const downloadAll = async () => {
     for (const o of outs) {
-      Object.assign(document.createElement('a'), { href: o.url, download: o.name }).click()
+      save(o)
       // Browsers drop rapid-fire downloads.
       await new Promise(r => setTimeout(r, 250))
     }
   }
-  const actions = out && outFile && (
+  const actions = out && outFile && !stale && (
     <div className="result-actions">
       {canShare([outFile]) && <button type="button" className="primary" onClick={() => share([outFile])}>Share</button>}
       <a className="button" href={out.url} download={out.name}>Download</a>
@@ -519,34 +577,34 @@ export default function App() {
     const m = it.id === curId ? meta : null
     const v = it.info?.video
     const duration = m?.duration ?? it.info?.duration
-    const dims = m ? `${m.width}×${m.height}` : v ? `${v.width}×${v.height}` : null
+    const dims = m?.width ? `${m.width}×${m.height}` : v ? `${v.width}×${v.height}` : null
     return [fmtBytes(it.file.size), duration === undefined ? null : fmtTime(duration), dims].filter(Boolean).join(' · ')
   }
   const rows: Row[] = items.map(it => {
     const o = outOf(it, mode)
+    const base = { id: it.id, name: it.file.name, detail: detailOf(it) }
+    if (running?.id === it.id && running.mode === mode) {
+      return { ...base, status: `${Math.round(running.frac * 100)}%`, progress: running.frac, cancel: () => cancel(it.id) }
+    }
+    if (pending(it, mode)) return { ...base, status: 'queued', cancel: () => cancel(it.id) }
+    if (!eligible(it, mode)) return { ...base, status: mode === 'gif' ? 'audio only' : 'no audio' }
+    const isFresh = fresh(it, mode)
+    const name = outName(it, mode, settings)
     return {
-      id: it.id,
-      name: it.file.name,
-      detail: detailOf(it),
-      status: progress?.id === it.id ? `${Math.round(progress.itemFrac * 100)}%`
-        : o ? `✓ ${fmtBytes(o.blob.size)}`
-          : mode === 'audio' && it.info && !it.info.audio ? 'no audio' : undefined,
+      ...base,
+      status: o && `✓ ${fmtBytes(o.blob.size)}`,
+      stale: !!o && !isFresh,
       error: it.error,
+      download: o && isFresh ? { url: o.url, name: o.name } : undefined,
+      make: isFresh ? undefined : { run: () => enqueue([{ id: it.id, mode, save: true }]), label: `Make and download ${name}` },
     }
   })
-  const addVideos = () => {
-    appending.current = true
-    picker.current?.click()
-  }
-  const pick = () => {
-    appending.current = false
-    picker.current?.click()
-  }
+  const pick = () => picker.current?.click()
 
   // Source audio → what the file will be: how it's made, its duration and (estimated) size.
   const audioPlan = (() => {
     if (audioInfo === undefined) return 'Checking audio…'
-    if (audioInfo === null) return 'This video has no audio track'
+    if (audioInfo === null) return 'No audio track'
     const { codec, channels, sampleRate, bitrate } = audioInfo
     const { audioFormat: format, audioSpeed: speed } = settings
     const kbps = (b: number) => `${Math.round(b / 1000)} kb/s`
@@ -557,8 +615,46 @@ export default function App() {
     return `${source.filter(Boolean).join(' · ')} → ${out.filter(Boolean).join(' · ')}`
   })()
 
+  // The action bar: overall progress while working; else the main button, or (once everything's made) Share / Download.
+  const noun = items.some(isAudioOnly) ? 'file' : 'video'
+  const makeLabel = mode === 'gif'
+    ? items.length === 1 ? 'Make GIF' : `Make ${targets.length} GIF${targets.length === 1 ? '' : 's'}`
+    : items.length === 1 ? 'Extract audio' : `Extract audio from ${targets.length} ${noun}${targets.length === 1 ? '' : 's'}`
+  const done = !targets.length && outs.length > 0
+  const bar = batch && running ? (
+    <div className="progress">
+      <div className="bar"><div style={{ width: `${Math.round((batch.finished + running.frac) / batch.total * 100)}%` }} /></div>
+      <span>{running.label}</span>
+      <button type="button" onClick={() => cancel()}>Cancel</button>
+    </div>
+  ) : done ? (
+    <div className="bar-actions">
+      {items.length === 1 ? (
+        <>
+          {canShare(outFiles) && <button type="button" className="primary" onClick={() => share(outFiles)}>Share</button>}
+          <a className="button" href={outs[0].url} download={outs[0].name}>Download</a>
+        </>
+      ) : (
+        <>
+          {canShare(outFiles) && <button type="button" className="primary" onClick={() => share(outFiles)}>Share all ({outs.length})</button>}
+          <button type="button" onClick={downloadAll}>Download all ({outs.length})</button>
+        </>
+      )}
+    </div>
+  ) : (
+    <div className="bar-actions">
+      <Tooltip label="Download each file as soon as it's made (into a folder Google Photos can back up, say)">
+        <label className="auto-save">
+          <input type="checkbox" checked={settings.autoSave} onChange={e => update({ autoSave: e.target.checked })} />
+          Auto-download
+        </label>
+      </Tooltip>
+      <button type="button" className="make" onClick={runAll} disabled={!targets.length}>{makeLabel}</button>
+    </div>
+  )
+
   return (
-    <div className={`app${dragging ? ' dragging' : ''}`}>
+    <div className={`app${dragging ? ' dragging' : ''}${file ? ' editing' : ''}`}>
       <header>
         <div className="brand">
           <h1>GIF</h1>
@@ -571,9 +667,9 @@ export default function App() {
           <Install />
           <ThemeToggle />
           {file && (
-            <button type="button" className="change" onClick={pick}>
-              {items.length > 1 ? 'Change videos' : 'Change video'}
-            </button>
+            <Tooltip label="Add videos or audio files to the queue">
+              <button type="button" className="add" onClick={pick} aria-label="Add files">+ Add</button>
+            </Tooltip>
           )}
         </div>
       </header>
@@ -581,11 +677,11 @@ export default function App() {
       <input
         ref={picker}
         type="file"
-        accept="video/*,.mov,.mp4,.m4v,.webm,.mkv"
+        accept={ACCEPT}
         multiple
         hidden
         onChange={e => {
-          load([...e.target.files ?? []], appending.current)
+          load([...e.target.files ?? []])
           e.target.value = ''
         }}
       />
@@ -594,11 +690,11 @@ export default function App() {
         <div className="intake">
           <button type="button" className="dropzone" onClick={pick}>
             <span className="big">Choose videos</span>
-            <span className="hint">or drop / paste them anywhere</span>
+            <span className="hint">or audio files; or drop / paste them anywhere</span>
           </button>
-          <GooglePhotos onFiles={files => load(files)} />
+          <GooglePhotos onFiles={load} />
           <footer className="about">
-            <p><b>gif.rbw.sh</b> turns videos into GIFs, or extracts their audio, entirely in your browser: trim, crop, pan and zoom, resize, speed, loop. Videos from your device never leave it.</p>
+            <p><b>gif.rbw.sh</b> turns videos into GIFs, or extracts and trims their audio (or audio files'), entirely in your browser: trim, crop, pan and zoom, resize, speed, loop. Files from your device never leave it.</p>
             <InstallPitch />
             {gphotos && <p><b>From Google Photos</b> opens Google’s picker: the app can read only the videos you pick there, to convert them here.</p>}
             <p><a href="/privacy">Privacy</a> · <a href={REPO} target="_blank" rel="noopener noreferrer">Source</a></p>
@@ -608,8 +704,8 @@ export default function App() {
         <main>
           <section className="editor">
             <div
-              className="stage"
-              style={meta ? { aspectRatio: `${meta.width} / ${meta.height}`, width: `min(100%, calc(60svh * ${meta.width / meta.height}))` } : undefined}
+              className={`stage${audioOnly ? ' audio-only' : ''}`}
+              style={meta?.width ? { aspectRatio: `${meta.width} / ${meta.height}`, width: `min(100%, calc(60svh * ${meta.width / meta.height}))` } : undefined}
             >
               <video
                 ref={videoRef}
@@ -622,9 +718,9 @@ export default function App() {
                 onPause={() => setPlaying(false)}
                 onError={onVideoError}
               />
-              {noPreview && <Poster videoRef={videoRef} thumbs={thumbs} duration={meta.duration} />}
-              {!meta && !loadError && <div className="stage-loading">Loading video…</div>}
-              {meta && mode === 'gif' && (
+              {noPreview && !audioOnly && <Poster videoRef={videoRef} thumbs={thumbs} duration={meta.duration} />}
+              {!meta && !loadError && <div className="stage-loading">Loading…</div>}
+              {meta && viewMode === 'gif' && (
                 <KeyedCrop videoRef={videoRef} crop={crop} setCrop={setCrop} keys={keys} setKeys={setKeys} ratio={ratio} />
               )}
             </div>
@@ -637,9 +733,9 @@ export default function App() {
                   start={start}
                   end={end}
                   onTrim={setTrim}
-                  className={mode === 'audio' && audioInfo ? 'tall' : undefined}
-                  marks={mode === 'gif' ? keys.map(k => k.t) : undefined}
-                  strip={mode === 'audio' && spectrogram ? <Spectrogram image={spectrogram} /> : (
+                  className={viewMode === 'audio' && audioInfo ? 'tall' : undefined}
+                  marks={viewMode === 'gif' ? keys.map(k => k.t) : undefined}
+                  strip={viewMode === 'audio' ? spectrogram && <Spectrogram image={spectrogram} /> : (
                     <div className="filmstrip">
                       {thumbs.map((src, i) => <img key={i} src={src} alt="" draggable={false} />)}
                     </div>
@@ -660,40 +756,16 @@ export default function App() {
 
           {file && (
             <section className="controls">
-              {items.length > 1 ? (
-                <Queue
-                  rows={rows}
-                  current={curId}
-                  select={id => { const it = items.find(i => i.id === id); if (it && id !== curId) select(it) }}
-                  remove={remove}
-                  add={addVideos}
-                  addFrom={<GooglePhotos label="+ Google Photos" onFiles={files => load(files, true)} />}
-                  footer={outs.length > 1 && (
-                    <>
-                      {canShare(outFiles) && <button type="button" onClick={() => share(outFiles)}>Share all ({outs.length})</button>}
-                      <button type="button" onClick={downloadAll}>Download all ({outs.length})</button>
-                    </>
-                  )}
-                />
-              ) : file && (
-                <div className="input-info">
-                  <Tooltip label={file.name}><span className="name">{file.name}</span></Tooltip>
-                  <span>{item && detailOf(item)}</span>
-                  {!gphotos && (
-                    <Tooltip label="Add more videos, to convert together">
-                      <button type="button" className="add" onClick={addVideos} aria-label="Add videos">+</button>
-                    </Tooltip>
-                  )}
-                </div>
-              )}
-              {items.length === 1 && gphotos && (
-                <div className="queue-actions">
-                  <button type="button" onClick={addVideos}>+ Add videos</button>
-                  <GooglePhotos label="+ Google Photos" onFiles={files => load(files, true)} />
-                </div>
-              )}
-              <Segmented label="Make" value={mode} options={MODES} onChange={setMode} />
-              {mode === 'gif' ? (
+              <Queue
+                rows={rows}
+                current={curId}
+                select={id => { const it = items.find(i => i.id === id); if (it && id !== curId) select(it) }}
+                remove={remove}
+                add={pick}
+                addFrom={<GooglePhotos label="+ Google Photos" onFiles={load} />}
+              />
+              <Segmented label="Make" value={viewMode} options={modes(audioOnly)} onChange={setMode} />
+              {viewMode === 'gif' ? (
                 <>
                   <div className="field">
                     <span className="field-label">Crop</span>
@@ -742,51 +814,39 @@ export default function App() {
                 </>
               )}
 
-              {progress ? (
-                <div className="progress">
-                  <div className="bar"><div style={{ width: `${Math.round(progress.frac * 100)}%` }} /></div>
-                  <span>{progress.label}</span>
-                  <button type="button" onClick={() => job.current?.cancel()}>Cancel</button>
-                </div>
-              ) : mode === 'gif' ? (
-                <button type="button" className="make" onClick={run}>
-                  {items.length > 1 ? `Make ${items.length} GIFs` : 'Make GIF'}
-                </button>
-              ) : (
-                <button type="button" className="make" onClick={run} disabled={items.length > 1 ? !targets.length : !audioInfo}>
-                  {items.length > 1 ? `Extract audio from ${targets.length} video${targets.length === 1 ? '' : 's'}` : 'Extract audio'}
-                </button>
-              )}
-
               {error && <div className="error">{error}</div>}
 
-              {mode === 'gif' && result && (
-                <section className="result" ref={resultRef}>
+              {viewMode === 'gif' && result && (
+                <section className={`result${stale ? ' stale' : ''}`} ref={resultRef}>
                   <img src={result.url} alt="Generated GIF" />
                   <div className="result-meta">
                     <strong>{fmtBytes(result.blob.size)}</strong>
                     {' · '}{result.width}×{result.height} · {result.frames} frames · {fmtTime(result.duration / 1000)}
                     <span className="elapsed" data-timing={JSON.stringify(result.timing)}> · made in {(result.elapsed / 1000).toFixed(1)}s</span>
                   </div>
-                  {actions}
+                  {stale && <div className="stale-note">Made with other settings: make it again to update it</div>}
+                  {items.length > 1 && actions}
                 </section>
               )}
-              {mode === 'audio' && audio && (
-                <section className="result" ref={resultRef}>
+              {viewMode === 'audio' && audio && (
+                <section className={`result${stale ? ' stale' : ''}`} ref={resultRef}>
                   <audio controls src={audio.url} />
                   <div className="result-meta">
                     <strong>{fmtBytes(audio.blob.size)}</strong>
                     {' · '}{audio.format.toUpperCase()}{audio.speed === 1 ? '' : ` · ${audio.speed}×`} · {fmtTime(audio.duration)} · {audio.copied ? 'copied as-is' : 're-encoded'}
                     <span className="elapsed"> · in {(audio.elapsed / 1000).toFixed(1)}s</span>
                   </div>
-                  {actions}
+                  {stale && <div className="stale-note">Made with other settings: make it again to update it</div>}
+                  {items.length > 1 && actions}
                 </section>
               )}
+
+              <div className="action-bar">{bar}</div>
             </section>
           )}
         </main>
       )}
-      {dragging && <div className="drop-overlay">Drop video</div>}
+      {dragging && <div className="drop-overlay">Drop files</div>}
     </div>
   )
 }

@@ -48,7 +48,7 @@ test('GIF size estimates are within 15% of the actual size', async ({ page }) =>
     const est = await estimate(page)
     const download = page.waitForEvent('download')
     await page.getByRole('button', { name: 'Make GIF' }).click()
-    await page.getByRole('link', { name: 'Download' }).click()
+    await page.getByRole('link', { name: 'Download', exact: true }).click()
     await mkdir(OUT, { recursive: true })
     const path = `${OUT}/estimate-${i}.gif`
     await (await download).saveAs(path)

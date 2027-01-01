@@ -54,6 +54,8 @@
       color: var(--fg-mute)
       &:hover
         color: var(--fg)
+    .add
+      padding: 0.15rem 0.6rem
 
   button, .button
     font: inherit
@@ -163,6 +165,9 @@
       width: 100%
       height: 100%
       pointer-events: none
+    // An audio file: the <video> plays it, but there's nothing to see.
+    &.audio-only
+      display: none
     .stage-loading
       position: absolute
       inset: 0
@@ -336,8 +341,12 @@
       &.on
         background: var(--accent)
         color: #fff
-      &:hover:not(.on)
+      &:hover:not(.on):not(:disabled)
         background: var(--bg)
+      &:disabled
+        color: var(--fg-mute)
+        opacity: 0.5
+        cursor: not-allowed
 
   .plan
     color: var(--fg-mute)
@@ -347,25 +356,6 @@
       cursor: help
       &.pending
         opacity: 0.5
-
-  .input-info
-    display: flex
-    gap: 0.75rem
-    justify-content: space-between
-    color: var(--fg-mute)
-    font-size: 0.85rem
-    font-family: var(--mono)
-    .name
-      overflow: hidden
-      text-overflow: ellipsis
-      white-space: nowrap
-      min-width: 0
-    > span:not(.name)
-      flex-shrink: 0
-    .add
-      padding: 0 0.5rem
-      font-family: inherit
-      line-height: 1.4
 
   .queue
     display: flex
@@ -380,9 +370,10 @@
       max-height: 14rem
       overflow-y: auto
     li
+      position: relative
       display: flex
       align-items: center
-      gap: 0.5rem
+      gap: 0.35rem
       padding-right: 0.25rem
       border-bottom: 1px solid var(--border)
       &:last-child
@@ -413,9 +404,28 @@
       font-family: var(--mono)
     .status
       flex-shrink: 0
+      font-variant-numeric: tabular-nums
+      &.stale
+        text-decoration: line-through
+        opacity: 0.6
       &.error
         color: var(--err)
         cursor: help
+    // Make-and-download, download, or stop: one per row.
+    .act
+      flex-shrink: 0
+      min-width: 2rem
+      padding: 0.15rem 0.45rem
+      font-size: 0.95rem
+      line-height: 1.3
+    // This row's progress, along its bottom edge.
+    .row-bar
+      position: absolute
+      left: 0
+      bottom: 0
+      height: 3px
+      background: var(--accent)
+      transition: width 0.1s linear
     .remove
       border: none
       background: none
@@ -432,6 +442,50 @@
     button
       font-size: 0.9rem
       padding: 0.25rem 0.6rem
+
+  // The main button and progress: pinned to the bottom of the controls (desktop), or of the screen (phones), so it's
+  // reachable without scrolling past every setting.
+  .action-bar
+    position: sticky
+    bottom: 0
+    z-index: 5
+    padding: 0.5rem 0
+    background: var(--bg)
+    border-top: 1px solid var(--border)
+    @media (max-width: 899px)
+      position: fixed
+      left: 0
+      right: 0
+      padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom))
+  &.editing
+    @media (max-width: 899px)
+      padding-bottom: 5.5rem
+
+  .bar-actions
+    display: flex
+    align-items: center
+    gap: 0.6rem
+    .make
+      flex: 1
+    > .button, > button:not(.make)
+      flex: 1
+      padding: 0.6rem
+      font-size: 1rem
+    .primary
+      background: var(--accent)
+      border-color: var(--accent)
+      color: #fff
+    .auto-save
+      display: inline-flex
+      align-items: center
+      gap: 0.3rem
+      flex-shrink: 0
+      color: var(--fg-mute)
+      font-size: 0.85rem
+      cursor: pointer
+      input
+        margin: 0
+        accent-color: var(--accent)
 
   .make
     font-size: 1.1rem
@@ -485,6 +539,13 @@
     audio
       display: block
       width: 100%
+    &.stale
+      img, audio
+        opacity: 0.5
+    .stale-note
+      color: var(--warn)
+      font-size: 0.85rem
+      text-align: center
     .result-meta
       font-size: 0.85rem
       text-align: center

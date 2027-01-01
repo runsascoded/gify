@@ -6,21 +6,30 @@ export type Row = {
   name: string
   /** Size, duration, dims: whatever's known. */
   detail: string
-  /** Progress, output size, "no audio", …. */
+  /** Output size, "no audio", "queued", a percentage, …. */
   status?: ReactNode
+  /** Whether `status` describes an output made with other settings than the current ones. */
+  stale?: boolean
   error?: string
+  /** 0–1 while this one is being made. */
+  progress?: number
+  /** Its output, made with the current settings: a download link. */
+  download?: { url: string, name: string }
+  /** Make its output, then download it; absent when there's nothing to make (or it's queued / being made). */
+  make?: { run: () => void, label: string }
+  /** Stop making it, or take it out of the queue. */
+  cancel?: () => void
 }
 
-/** The videos being converted together: pick one to edit (trim, crop) and see its result. */
-export default function Queue({ rows, current, select, remove, add, addFrom, footer }: {
+/** The files being converted: pick one to edit (trim, crop) and see its result; make or download each. */
+export default function Queue({ rows, current, select, remove, add, addFrom }: {
   rows: Row[]
   current: number | null
   select: (id: number) => void
   remove: (id: number) => void
   add: () => void
-  /** Other places to add videos from. */
+  /** Other places to add files from. */
   addFrom?: ReactNode
-  footer?: ReactNode
 }) {
   return (
     <div className="queue">
@@ -34,16 +43,27 @@ export default function Queue({ rows, current, select, remove, add, addFrom, foo
             {r.error ? (
               <Tooltip label={r.error} openOnClick><span className="status error">⚠</span></Tooltip>
             ) : (
-              <span className="status">{r.status}</span>
+              <span className={`status${r.stale ? ' stale' : ''}`}>{r.status}</span>
+            )}
+            {r.cancel ? (
+              <button type="button" className="act" onClick={r.cancel} aria-label={`Stop ${r.name}`}>■</button>
+            ) : r.download ? (
+              <Tooltip label={`Download ${r.download.name}`}>
+                <a className="act button" href={r.download.url} download={r.download.name} aria-label={`Download ${r.download.name}`}>⬇</a>
+              </Tooltip>
+            ) : r.make && (
+              <Tooltip label={r.make.label}>
+                <button type="button" className="act" onClick={r.make.run} aria-label={r.make.label}>⬇</button>
+              </Tooltip>
             )}
             <button type="button" className="remove" onClick={() => remove(r.id)} aria-label={`Remove ${r.name}`}>×</button>
+            {r.progress !== undefined && <div className="row-bar" style={{ width: `${Math.round(r.progress * 100)}%` }} />}
           </li>
         ))}
       </ol>
       <div className="queue-actions">
-        <button type="button" onClick={add}>+ Add videos</button>
+        <button type="button" onClick={add}>+ Add files</button>
         {addFrom}
-        {footer}
       </div>
     </div>
   )

@@ -121,7 +121,7 @@ async function zoomToTopLeft(page: Page, clip: string, t2: number) {
 async function makeGif(page: Page, name: string): Promise<string> {
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Make GIF' }).click()
-  await page.getByRole('link', { name: 'Download' }).click()
+  await page.getByRole('link', { name: 'Download', exact: true }).click()
   await mkdir(OUT, { recursive: true })
   const path = `${OUT}/${name}.gif`
   await (await download).saveAs(path)

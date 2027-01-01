@@ -1,4 +1,4 @@
-// Service worker: only handles Web Share Target POSTs (e.g. Google Photos → Share → GIF). A static host
+// Service worker: only handles Web Share Target POSTs (e.g. Google Photos → Share → GIF; videos or audio). A static host
 // can't receive the POST, so the shared videos are stashed in Cache Storage and the app is opened at
 // `/?shared=<count>`, which picks them up. Every other request goes straight to the network.
 const CACHE = 'gify-share'

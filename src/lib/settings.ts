@@ -19,6 +19,8 @@ export type Settings = {
   listenSpeed: number
   /** Audio mode: the file's tempo (pitch kept). */
   audioSpeed: number
+  /** Download each file as soon as it's made. */
+  autoSave: boolean
 }
 
 export const DEFAULTS: Settings = {
@@ -33,6 +35,7 @@ export const DEFAULTS: Settings = {
   audioFormat: 'm4a',
   listenSpeed: 1,
   audioSpeed: 1,
+  autoSave: false,
 }
 
 const KEY = 'gify:settings'

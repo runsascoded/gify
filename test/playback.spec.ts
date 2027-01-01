@@ -42,7 +42,7 @@ test("a video <video> can't load, but WebCodecs can decode: trim and make the GI
   await page.goto('/')
   await page.locator('input[type=file]').setInputFiles(`${FIXTURES}/h264-landscape.mp4`)
   await expect.poll(() => note(page)).toBe("This browser can't play this video (avc1.64001f): format or codec not supported: <reason>. No live preview, but trimming, cropping and making a GIF still work.")
-  await expect(page.locator('.input-info')).toHaveText('h264-landscape.mp42.21 MB · 0:06.00 · 1280×720')
+  await expect.poll(() => rows(page)).toEqual([{ name: 'h264-landscape.mp4', detail: '2.21 MB · 0:06.00 · 1280×720', current: true }])
   await expect(page.locator('.plan .frames')).toHaveText('480×270 · 90 frames · 6.00s')
   // The filmstrip's thumbnails stand in for the preview.
   await expect(page.locator('.stage .poster')).toHaveAttribute('src', /^data:image\/jpeg;base64,/)
@@ -57,7 +57,7 @@ test("a video <video> can't load, but WebCodecs can decode: trim and make the GI
 
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Make GIF' }).click()
-  await page.getByRole('link', { name: 'Download' }).click()
+  await page.getByRole('link', { name: 'Download', exact: true }).click()
   await mkdir(OUT, { recursive: true })
   const path = `${OUT}/no-preview.gif`
   await (await download).saveAs(path)
